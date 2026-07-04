@@ -1,5 +1,5 @@
-// Turma: 3704.1
-// Grupo 14
+// Class: 3704.1
+// Group 14
 // DENNIS FRANCISCO GUIMARÃES DE OLIVEIRA BARACHO; 2024200496
 // HEITOR SANTOS MAIA; 2024200498
 // LUCAS REBOUÇAS ALMEIDA; 2024200501
@@ -7,29 +7,26 @@
 
 #include "Util.h"
 
-void erro(const char *mensagem) {
-
-    // exibe mensagem de erro formatada
-    printf("\n\033[31mErro: %s\033[0m\n", mensagem);
+void errorMsg(const char *message) {
+    // Print formatted error message
+    printf("\n\033[31mError: %s\033[0m\n", message);
 }
 
-void exito(const char *mensagem) {
-
-    // exibe mensagem de sucesso formatada
-    printf("\n\033[32m%s\033[0m\n", mensagem);
+void successMsg(const char *message) {
+    // Print formatted success message
+    printf("\n\033[32m%s\033[0m\n", message);
 }
 
 void *mallocSafe(size_t nbytes) {
-
-    // Verifica se o tamanho solicitado é válido (maior que zero)
+    // Validate requested allocation size (must be greater than zero)
     if (nbytes <= 0) {
-        erro("Tentativa de alocar tamanho invalido (zero ou negativo)");
+        errorMsg("Attempted to allocate invalid size (zero or negative)");
         exit(1);
     }
     void *ptr = malloc(nbytes);
 
     if (ptr == NULL) {
-        erro("Alocação de memoria");
+        errorMsg("Memory allocation failed");
         exit(1);
     }
 

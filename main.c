@@ -1,76 +1,71 @@
-// Turma: 3704.1
-// Grupo 14
+// Class: 3704.1
+// Group 14
 // DENNIS FRANCISCO GUIMARÃES DE OLIVEIRA BARACHO; 2024200496
 // HEITOR SANTOS MAIA; 2024200498
 // LUCAS REBOUÇAS ALMEIDA; 2024200501
 // MARCOS VINÍCIUS PIMENTEL GOMES; 2024200500
 
 #include "Bplus.h"
-#include "RH.h"
+#include "HRM.h"
 
 int main() {
+    int option;
+    BPlusHeader *header = mallocSafe(sizeof(BPlusHeader));
+    FILE *file = NULL;
 
-    int opcao;
-    CabecalhoBPlus *cabecalho = mallocSafe(sizeof(CabecalhoBPlus));
-    FILE *arquivo             = NULL;
-    // Abre o arquivo para manipulação.
-    FILE *testeExistencia = fopen(NOME_ARQUIVO, "rb");
-    // Caso a árvore não exista, cria a arvore B+ para armazenar os funcionarios.
-    if (!testeExistencia) {
-        criaArvore(NOME_ARQUIVO, ORDEM_P, sizeof(Chave), sizeof(Funcionario));
+    // Open the database file, or create a new B+ Tree if it does not exist yet.
+    FILE *existingCheck = fopen(DATA_FILE, "rb");
+    if (!existingCheck) {
+        createTree(DATA_FILE, ORDER_P, sizeof(Key), sizeof(Employee));
     } else {
-        exito("Arquivo de funcionarios existente, abrindo...");
-        fclose(testeExistencia);
+        successMsg("Existing employee file found, opening...");
+        fclose(existingCheck);
     }
-    arquivo = abrirArvore(NOME_ARQUIVO, cabecalho);
+    file = openTree(DATA_FILE, header);
 
-    // Exibe o menu enquanto o usuário não digitar '6'.
+    // Display menu loop until the user selects '6'.
     do {
         printf("\n\t===== MENU =====\n"
-               "1. Inserir Funcionário\n"
-               "2. Buscar Funcionário\n"
-               "3. Excluir Funcionário\n"
-               "4. Listagem por Intervalo\n"
-               "5. Exibir Estrutura do Índice\n"
-               "6. Sair\n");
+               "1. Insert Employee\n"
+               "2. Search Employee\n"
+               "3. Delete Employee\n"
+               "4. Range Listing\n"
+               "5. Display Index Structure\n"
+               "6. Exit\n");
 
         printf(">> ");
-        scanf("%d", &opcao);
-        // Função getchar() utilizada para limpeza do buffer
-        while (getchar() != '\n');
+        if (scanf("%d", &option) != 1) {
+            option = 0;
+        }
+        while (getchar() != '\n')
+            ;
 
-        switch (opcao) {
+        switch (option) {
         case 1:
-            cadastrarFuncionario(arquivo, cabecalho);
+            registerEmployee(file, header);
             break;
         case 2:
-            buscaFuncionario(arquivo, cabecalho);
+            searchEmployee(file, header);
             break;
         case 3:
-            excluirFuncionario(arquivo, cabecalho);
+            deleteEmployee(file, header);
             break;
         case 4:
-            // Inicializa as variáveis necessárias para definição 
-            // do intervalo a ser utilizado na busca.
-            char inicioIntervalo[RH_TAM_NOME], fimIntervalo[RH_TAM_NOME];
-            buscaIntervaloFuncionario(arquivo, cabecalho);
-
+            searchEmployeeRange(file, header);
             break;
         case 5:
-            imprimeArvoreFuncionario(arquivo, cabecalho);
-            // imprimeBPlus(arquivo, cabecalho, posisaoPagina, prefixo, ehUltimo, imprimeChave);
-
+            printEmployeeTree(file, header);
             break;
         case 6:
-            free(cabecalho);
-            fecharArvore(arquivo);
-            printf("Encerrando Programa...\n");
+            free(header);
+            closeTree(file);
+            printf("Exiting program...\n");
             return 0;
-
-            break;
         default:
-            erro("Opção Invalida!");
+            errorMsg("Invalid option!");
             break;
         }
-    } while (opcao != 6);
+    } while (option != 6);
+
+    return 0;
 }

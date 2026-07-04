@@ -1,38 +1,40 @@
-// Turma: 3704.1
-// Grupo 14
+// Class: 3704.1
+// Group 14
 // DENNIS FRANCISCO GUIMARÃES DE OLIVEIRA BARACHO; 2024200496
 // HEITOR SANTOS MAIA; 2024200498
 // LUCAS REBOUÇAS ALMEIDA; 2024200501
 // MARCOS VINÍCIUS PIMENTEL GOMES; 2024200500
+
+#ifndef UTIL_H
+#define UTIL_H
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-
 /**
- * @brief Exibe mensagem de erro personalizada para usuario
- * 
- * @details A mensagem é exibida em uma tonalidade de vermelho
- * @param mensagem Ponteiro para mensagem que sera exibida
+ * @brief Displays a formatted error message to the user
+ *
+ * @details The message is printed in red text
+ * @param message Pointer to the message string to display
  */
-void erro(const char *mensagem);
-
+void errorMsg(const char *message);
 
 /**
- * @brief Exibe mensagem de êxito (sucesso) personalizada para usuario
- * 
- * @details A mensagem é exibida em uma tonalidade de Verde
- * @param mensagem Ponteiro para mensagem que sera exibida
+ * @brief Displays a formatted success message to the user
+ *
+ * @details The message is printed in green text
+ * @param message Pointer to the message string to display
  */
-void exito(const char *mensagem);
-
+void successMsg(const char *message);
 
 /**
- * @brief Realiza a alocação e verifica se a alocação foi 
- *        feita corretamente
- * 
- * @param nbytes quantidade de bytes que serão alocados no proecesso 
+ * @brief Allocates memory and verifies that allocation succeeded
+ *
+ * @param nbytes Number of bytes to allocate
+ * @return void* Pointer to the allocated memory
  */
 void *mallocSafe(size_t nbytes);
+
+#endif

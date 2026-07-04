@@ -1,5 +1,5 @@
-// Turma: 3704.1
-// Grupo 14
+// Class: 3704.1
+// Group 14
 // DENNIS FRANCISCO GUIMARÃES DE OLIVEIRA BARACHO; 2024200496
 // HEITOR SANTOS MAIA; 2024200498
 // LUCAS REBOUÇAS ALMEIDA; 2024200501
@@ -9,576 +9,489 @@
 #include <stdio.h>
 #include <string.h>
 
-// Auxiliares para contabilização de chaves das páginas, utilizando a ordem página.
-int maxChavesPagina(CabecalhoBPlus *cabecalho, bool ehfolha)
+// Helpers for computing page key limits based on the tree order.
+int maxPageKeys(BPlusHeader *header, bool isLeaf)
 {
-    if (ehfolha)
+    if (isLeaf)
     {
-        return cabecalho->ordemP;
+        return header->orderP;
     }
     else
     {
-        return cabecalho->ordemP - 1;
+        return header->orderP - 1;
     }
 }
 
-int metadeArredondada(CabecalhoBPlus *cabecalho) { return (cabecalho->ordemP + 1) / 2; }
+int roundedHalf(BPlusHeader *header) { return (header->orderP + 1) / 2; }
 
-int minChavesPagina(CabecalhoBPlus *cabecalho, bool ehfolha)
+int minPageKeys(BPlusHeader *header, bool isLeaf)
 {
-    int metade = metadeArredondada(cabecalho);
-    if (ehfolha)
+    int half = roundedHalf(header);
+    if (isLeaf)
     {
-        return metade;
+        return half;
     }
     else
     {
-        return metade - 1;
+        return half - 1;
     }
 }
 
-bool criaArvore(const char *nomeArquivo, int ordem, size_t tamanhoChave, size_t tamanhoRegistro)
+bool createTree(const char *filename, int order, size_t keySize, size_t recordSize)
 {
-
-    if (!nomeArquivo || !tamanhoChave || !tamanhoRegistro)
+    if (!filename || !keySize || !recordSize)
     {
-        erro("Parametros invalidos passados para criaArvore");
+        errorMsg("Invalid parameters passed to createTree");
         return false;
     }
 
-    FILE *arquivo = fopen(nomeArquivo, "wb");
+    FILE *file = fopen(filename, "wb");
 
-    if (!arquivo)
+    if (!file)
     {
-        erro("Não foi possivel abrir arquivo em criaArvore");
+        errorMsg("Failed to open file in createTree");
         return false;
     }
 
-    CabecalhoBPlus cabecalho;
-    cabecalho.posRaiz = Nulo;
-    cabecalho.ordemP = ordem;
-    cabecalho.tamanhoChave = tamanhoChave;
-    cabecalho.tamanhoRegistro = tamanhoRegistro;
-    cabecalho.proxNolivre = Nulo;
+    BPlusHeader header;
+    header.rootPos = NULL_OFFSET;
+    header.orderP = order;
+    header.keySize = keySize;
+    header.recordSize = recordSize;
+    header.nextFreeNode = NULL_OFFSET;
 
-    // Move o ponteiro do arquivo para o inicio com "fseek".
-    fseek(arquivo, 0, SEEK_SET);
-    // Grava o cabecalho da árvore B+ no arquivo.
-    size_t gravados = fwrite(&cabecalho, sizeof(CabecalhoBPlus), 1, arquivo);
-    // Fecha o arquivo para salvar informações.
-    fclose(arquivo);
-    return (gravados > 0);
+    // Move file cursor to the beginning and write the B+ Tree header.
+    fseek(file, 0, SEEK_SET);
+    size_t written = fwrite(&header, sizeof(BPlusHeader), 1, file);
+    fclose(file);
+    return (written > 0);
 }
 
-FILE *abrirArvore(const char *nomeArquivo, CabecalhoBPlus *cabecalho)
+FILE *openTree(const char *filename, BPlusHeader *header)
 {
-
-    if (!nomeArquivo || !cabecalho)
+    if (!filename || !header)
     {
-        erro("Parâmetros inválidos passados para abrirArvore");
+        errorMsg("Invalid parameters passed to openTree");
         return NULL;
     }
 
-    // O arquivo é aberto com "rb+" para que esteja apto a leitura e escrita.
-    FILE *arquivo = fopen(nomeArquivo, "rb+");
+    // Open in "rb+" mode for both reading and writing.
+    FILE *file = fopen(filename, "rb+");
 
-    if (!arquivo)
+    if (!file)
     {
-        erro("Não foi possivel abrir arquivo em abrirArvore");
+        errorMsg("Failed to open file in openTree");
         return NULL;
     }
 
-    // Move o ponteiro para a posição inicial do arquivo.
-    fseek(arquivo, 0, SEEK_SET);
-    // Realiza a leitura do cabeçalho da árvore B+.
-    fread(cabecalho, sizeof(CabecalhoBPlus), 1, arquivo);
+    // Seek to start and read the B+ Tree header.
+    fseek(file, 0, SEEK_SET);
+    fread(header, sizeof(BPlusHeader), 1, file);
 
-    return arquivo;
+    return file;
 }
 
-void fecharArvore(FILE *arquivoAberto)
+void closeTree(FILE *openFile)
 {
-    if (!arquivoAberto)
+    if (!openFile)
     {
-        erro("Arquivo nulo ou ja fechado em fecharArvore");
+        errorMsg("Null or already closed file in closeTree");
         return;
     }
 
-    fclose(arquivoAberto);
+    fclose(openFile);
 }
 
-// Lendo a página para não integrar a os ponteiros void na leitura do read dele.
-PaginaBPlus le_pagina_disco(FILE *arquivo, long offset, CabecalhoBPlus *cabecalho)
+// Read page fields individually so void pointers are not overwritten directly from disk.
+BPlusPage readPageFromDisk(FILE *file, long offset, BPlusHeader *header)
 {
+    BPlusPage page;
+    fseek(file, offset, SEEK_SET);
 
-    PaginaBPlus pagina;
-    // Faz o cursor do arquivo apontar para onde a página vai ser salva
-    fseek(arquivo, offset, SEEK_SET);
-    // Faz a leitura dos dados da página
-    fread(&pagina.qtdChaves, sizeof(int), 1, arquivo);
-    fread(&pagina.ehfolha, sizeof(bool), 1, arquivo);
-    fread(&pagina.proximaFolha, sizeof(long), 1, arquivo);
-    // Aloca um espaço na memória RAM para salvar as chaves no disco
-    pagina.chaves = calloc(maxChavesPagina(cabecalho, pagina.ehfolha) + 1, cabecalho->tamanhoChave);
-    if (!pagina.chaves)
+    fread(&page.keyCount, sizeof(int), 1, file);
+    fread(&page.isLeaf, sizeof(bool), 1, file);
+    fread(&page.nextLeaf, sizeof(long), 1, file);
+
+    // Allocate RAM buffer for keys
+    page.keys = calloc(maxPageKeys(header, page.isLeaf) + 1, header->keySize);
+    if (!page.keys)
     {
-        erro("Falha de alocacao para chaves em le_pagina_disco\n");
-        return pagina;
+        errorMsg("Memory allocation failed for keys in readPageFromDisk\n");
+        return page;
     }
-    // Aloca um espaço na memória RAM para receber os ponteiros no disco, faz um if para verificar
-    // se é folha ou se é nó interno.
-    if (pagina.ehfolha)
+
+    // Allocate RAM buffer for pointers (records for leaf pages, disk offsets for internal pages)
+    if (page.isLeaf)
     {
-        pagina.ponteiros =
-            calloc(maxChavesPagina(cabecalho, pagina.ehfolha) + 2, cabecalho->tamanhoRegistro);
+        page.pointers =
+            calloc(maxPageKeys(header, page.isLeaf) + 2, header->recordSize);
     }
     else
     {
-        pagina.ponteiros = calloc(maxChavesPagina(cabecalho, pagina.ehfolha) + 2, sizeof(long));
+        page.pointers = calloc(maxPageKeys(header, page.isLeaf) + 2, sizeof(long));
     }
 
-    if (!pagina.ponteiros)
+    if (!page.pointers)
     {
-        erro("Falha de alocacao para ponteiros em le_pagina_disco\n");
-        free(pagina.chaves);
-        pagina.chaves = NULL;
-        pagina.qtdChaves = 0;
-        return pagina;
+        errorMsg("Memory allocation failed for pointers in readPageFromDisk\n");
+        free(page.keys);
+        page.keys = NULL;
+        page.keyCount = 0;
+        return page;
     }
 
-    // Agora que realmente inicializou as coisas e está salvo na memória RAM, carrega os dados do
-    // disco para os vetores
-    fread(pagina.chaves, cabecalho->tamanhoChave, maxChavesPagina(cabecalho, pagina.ehfolha),
-          arquivo);
+    // Load keys and pointers/records from disk into memory
+    fread(page.keys, header->keySize, maxPageKeys(header, page.isLeaf), file);
 
-    if (pagina.ehfolha)
+    if (page.isLeaf)
     {
-        // Se for folha carrega seus registros.
-        fread(pagina.ponteiros, cabecalho->tamanhoRegistro,
-              maxChavesPagina(cabecalho, pagina.ehfolha) + 1, arquivo);
+        fread(page.pointers, header->recordSize,
+              maxPageKeys(header, page.isLeaf) + 1, file);
     }
     else
     {
-        // Se for nó interno carrega os ponteiros/offsets dos filhos.
-        fread(pagina.ponteiros, sizeof(long), maxChavesPagina(cabecalho, pagina.ehfolha) + 1,
-              arquivo);
+        fread(page.pointers, sizeof(long), maxPageKeys(header, page.isLeaf) + 1,
+              file);
     }
 
-    return pagina;
+    return page;
 }
 
-bool escreve_pagina_disco(FILE *arquivo, long offset, PaginaBPlus *pagina,
-                          CabecalhoBPlus *cabecalho)
+bool writePageToDisk(FILE *file, long offset, BPlusPage *page, BPlusHeader *header)
 {
+    printf("Writing page at offset: %ld (Is leaf? %s | Key count: %d)\n", offset,
+           page->isLeaf ? "YES" : "NO", page->keyCount);
 
-    // Imprime para o usuário a posição onde está sendo escrita a página no disco.
-    // Juntamente a isso, explicita se é folha e sua quantidade de chaves.
-    printf("Escrevendo pagina na posicao: %ld (Eh folha? %s | Qtd Chaves: %d)\n", offset,
-           pagina->ehfolha ? "SIM" : "NAO", pagina->qtdChaves);
+    fseek(file, offset, SEEK_SET);
 
-    // Coloca o cursor do arquivo de acordo com o offset, ou seja, posição
-    // onde está sendo inserida a página.
-    fseek(arquivo, offset, SEEK_SET);
+    // Write fixed page metadata (nextLeaf space is reserved on all pages to keep page size uniform)
+    fwrite(&page->keyCount, sizeof(int), 1, file);
+    fwrite(&page->isLeaf, sizeof(bool), 1, file);
+    fwrite(&page->nextLeaf, sizeof(long), 1, file);
 
-    // Com a posição definida, escreve no disco as informações da página, quantidade de chaves,
-    // se é folha e o espaço para o ponteiro de próxima folha.
-    // Sabemos que, caso não seja folha, não importa esse ponteiro, porém é importante que esse
-    // espaço esteja alocado, garantindo que a página tenha o espaço fixo.
-    fwrite(&pagina->qtdChaves, sizeof(int), 1, arquivo);
-    fwrite(&pagina->ehfolha, sizeof(bool), 1, arquivo);
-    fwrite(&pagina->proximaFolha, sizeof(long), 1, arquivo);
+    fwrite(page->keys, header->keySize, maxPageKeys(header, page->isLeaf), file);
 
-    // Grava o vetor de chaves da página no arquivo, com tamanho referente
-    // ao número máximo de chaves e o tamanho de cada chave.
-    fwrite(pagina->chaves, cabecalho->tamanhoChave, maxChavesPagina(cabecalho, pagina->ehfolha),
-           arquivo);
-
-    // Caso a página seja nó folha, seus ponteiros são salvos no disco com tamanho de registro
-    // ou seja, o tamanho dos dados do sistema em si.
-    if (pagina->ehfolha)
+    if (page->isLeaf)
     {
-        fwrite(pagina->ponteiros, cabecalho->tamanhoRegistro,
-               maxChavesPagina(cabecalho, pagina->ehfolha) + 1, arquivo);
-        // Do contrário, são salvos com tamanho de long, apontando para páginas filhas.
+        fwrite(page->pointers, header->recordSize,
+               maxPageKeys(header, page->isLeaf) + 1, file);
     }
     else
     {
-        fwrite(pagina->ponteiros, sizeof(long), maxChavesPagina(cabecalho, pagina->ehfolha) + 1,
-               arquivo);
+        fwrite(page->pointers, sizeof(long), maxPageKeys(header, page->isLeaf) + 1,
+               file);
     }
 
     return true;
 }
 
-long buscarChave(FILE *arquivoAberto, bool *encontrou, CabecalhoBPlus *cabecalho, void *chave,
-                 int (*comparaChaves)(void *x, void *y), long *caminho, int *tam_caminho)
+long searchKey(FILE *openFile, bool *found, BPlusHeader *header, void *key,
+               int (*compareKeys)(void *x, void *y), long *path, int *pathLen)
 {
-
-    if (!arquivoAberto || !cabecalho || !chave || !comparaChaves || !encontrou)
+    if (!openFile || !header || !key || !compareKeys || !found)
     {
-        erro("Parametro invalidos passados para srChave");
+        errorMsg("Invalid parameters passed to searchKey");
         return -1;
     }
 
-    long posicaoAtual = cabecalho->posRaiz;
+    long currentPos = header->rootPos;
     int i;
-    *encontrou = false;
+    *found = false;
 
-    *tam_caminho = 0; // Começamos com o caminho vazio
+    *pathLen = 0;
 
-    if (posicaoAtual == Nulo)
+    if (currentPos == NULL_OFFSET)
     {
-        return Nulo;
+        return NULL_OFFSET;
     }
 
-    while (posicaoAtual != Nulo)
+    while (currentPos != NULL_OFFSET)
     {
-        // recupera a pagina do disco e leva para RAM
-        PaginaBPlus paginaAtual = le_pagina_disco(arquivoAberto, posicaoAtual, cabecalho);
+        BPlusPage currentPage = readPageFromDisk(openFile, currentPos, header);
         i = 0;
-        
-        // percorre a pagina para encontrar a posição ideal
-        while (i < paginaAtual.qtdChaves &&
-               comparaChaves(chave, (char *)paginaAtual.chaves + (i * cabecalho->tamanhoChave)) >
-                   0)
+
+        while (i < currentPage.keyCount &&
+               compareKeys(key, (char *)currentPage.keys + (i * header->keySize)) > 0)
         {
             i++;
         }
 
-        if (paginaAtual.ehfolha)
+        if (currentPage.isLeaf)
         {
-
-            // se encontrou retorna true, se não, retorna false
-            if (i < paginaAtual.qtdChaves &&
-                comparaChaves(chave, (char *)paginaAtual.chaves + (i * cabecalho->tamanhoChave)) ==
-                    0)
+            if (i < currentPage.keyCount &&
+                compareKeys(key, (char *)currentPage.keys + (i * header->keySize)) == 0)
             {
-
-                *encontrou = true;
+                *found = true;
             }
             else
             {
-
-                *encontrou = false;
+                *found = false;
             }
 
-            free(paginaAtual.chaves);
-            free(paginaAtual.ponteiros);
-            return posicaoAtual;
+            free(currentPage.keys);
+            free(currentPage.pointers);
+            return currentPos;
         }
 
-        if (caminho != NULL && tam_caminho != NULL)
+        if (path != NULL && pathLen != NULL)
         {
-            caminho[*tam_caminho] = posicaoAtual;
-            (*tam_caminho)++;
+            path[*pathLen] = currentPos;
+            (*pathLen)++;
         }
-        posicaoAtual = *((long *)paginaAtual.ponteiros + i);
-        free(paginaAtual.chaves);
-        free(paginaAtual.ponteiros);
+        currentPos = *((long *)currentPage.pointers + i);
+        free(currentPage.keys);
+        free(currentPage.pointers);
     }
-    printf("Erro na Busca");
+
+    printf("Search error");
     return -1;
 }
 
-PaginaBPlus *cisaoPagina(PaginaBPlus *pagina, CabecalhoBPlus *cabecalho, void *chavePromovida)
+BPlusPage *splitPage(BPlusPage *page, BPlusHeader *header, void *promotedKey)
 {
-
-    PaginaBPlus *novaPagina;
-    int totalChaves;
-    int meioIndex;
+    BPlusPage *newPage;
+    int totalKeys;
+    int midIndex;
     int i;
 
-    if (!pagina || !cabecalho || !chavePromovida)
+    if (!page || !header || !promotedKey)
     {
-        erro("Parametros invalidos passados para cisaoPagina");
+        errorMsg("Invalid parameters passed to splitPage");
         return NULL;
     }
 
-    novaPagina = mallocSafe(sizeof(PaginaBPlus));
-    novaPagina->ehfolha = pagina->ehfolha;
-    novaPagina->qtdChaves = 0;
-    novaPagina->proximaFolha = Nulo;
+    newPage = mallocSafe(sizeof(BPlusPage));
+    newPage->isLeaf = page->isLeaf;
+    newPage->keyCount = 0;
+    newPage->nextLeaf = NULL_OFFSET;
 
-    // aloca o local usando calculo para achar o tamannho ideal
-    novaPagina->chaves =
-        mallocSafe((maxChavesPagina(cabecalho, novaPagina->ehfolha) + 1) * cabecalho->tamanhoChave);
-    if (novaPagina->ehfolha)
+    newPage->keys =
+        mallocSafe((maxPageKeys(header, newPage->isLeaf) + 1) * header->keySize);
+    if (newPage->isLeaf)
     {
-        novaPagina->ponteiros = mallocSafe((maxChavesPagina(cabecalho, novaPagina->ehfolha) + 1) *
-                                           cabecalho->tamanhoRegistro);
+        newPage->pointers = mallocSafe((maxPageKeys(header, newPage->isLeaf) + 1) *
+                                       header->recordSize);
     }
     else
     {
-        novaPagina->ponteiros =
-            mallocSafe((maxChavesPagina(cabecalho, novaPagina->ehfolha) + 1) * sizeof(long));
+        newPage->pointers =
+            mallocSafe((maxPageKeys(header, newPage->isLeaf) + 1) * sizeof(long));
     }
 
-    // Encontrar o indéx da chave meio da página para realizar a cisao.
-    totalChaves = pagina->qtdChaves;
-    meioIndex = totalChaves / 2;
+    totalKeys = page->keyCount;
+    midIndex = totalKeys / 2;
 
-    if (pagina->ehfolha)
+    if (page->isLeaf)
     {
-        // Quando é folha a chave meio não é removida, então ela é duplicada, ficando como a
-        // primeira chave da nova pagina da direita e tambem sobe pro pai.
-        memcpy(chavePromovida, (char *)pagina->chaves + (meioIndex * cabecalho->tamanhoChave),
-               cabecalho->tamanhoChave);
-        // Faz a cópia incluindo a chave do meio para a nova página e ponteiros dos registros.
-        for (i = meioIndex; i < totalChaves; i++)
-        {
-            // Cópia das chaves.
-            memcpy((char *)novaPagina->chaves + (novaPagina->qtdChaves * cabecalho->tamanhoChave),
-                   (char *)pagina->chaves + (i * cabecalho->tamanhoChave), cabecalho->tamanhoChave);
-            // Cópia dos ponteiros.
-            memcpy((char *)novaPagina->ponteiros +
-                       (novaPagina->qtdChaves * cabecalho->tamanhoRegistro),
-                   (char *)pagina->ponteiros + (i * cabecalho->tamanhoRegistro),
-                   cabecalho->tamanhoRegistro);
+        // In leaf splits, the middle key stays in the right leaf and is also copied up to the parent.
+        memcpy(promotedKey, (char *)page->keys + (midIndex * header->keySize),
+               header->keySize);
 
-            novaPagina->qtdChaves++;
+        for (i = midIndex; i < totalKeys; i++)
+        {
+            memcpy((char *)newPage->keys + (newPage->keyCount * header->keySize),
+                   (char *)page->keys + (i * header->keySize), header->keySize);
+            memcpy((char *)newPage->pointers +
+                       (newPage->keyCount * header->recordSize),
+                   (char *)page->pointers + (i * header->recordSize),
+                   header->recordSize);
+
+            newPage->keyCount++;
         }
 
-        pagina->qtdChaves = meioIndex;
+        page->keyCount = midIndex;
     }
     else
     {
-        // Quando é página interna, a chave do meio é removida do nó e sobe sozinha para o pai.
-        memcpy(chavePromovida, (char *)pagina->chaves + (meioIndex * cabecalho->tamanhoChave),
-               cabecalho->tamanhoChave);
+        // In internal splits, the middle key is moved up to the parent and excluded from both children.
+        memcpy(promotedKey, (char *)page->keys + (midIndex * header->keySize),
+               header->keySize);
 
-        // Aqui faz a copia das chaves a direita da chave promovida na nova página, ignorando a
-        // chave do meio, pois ele vai subir para o pai.
-        for (i = meioIndex + 1; i < totalChaves; i++)
+        for (i = midIndex + 1; i < totalKeys; i++)
         {
-            memcpy((char *)novaPagina->chaves + (novaPagina->qtdChaves * cabecalho->tamanhoChave),
-                   (char *)pagina->chaves + (i * cabecalho->tamanhoChave), cabecalho->tamanhoChave);
-            novaPagina->qtdChaves++;
+            memcpy((char *)newPage->keys + (newPage->keyCount * header->keySize),
+                   (char *)page->keys + (i * header->keySize), header->keySize);
+            newPage->keyCount++;
         }
 
-        // Aqui também faz copia, porém para os ponteiros, resetando os ponteiros para na nova
-        // página que estava 3,4,5 para 0,1,2
-        for (i = meioIndex + 1; i <= totalChaves; i++)
+        for (i = midIndex + 1; i <= totalKeys; i++)
         {
-            memcpy((char *)novaPagina->ponteiros + ((i - meioIndex - 1) * sizeof(long)),
-                   (char *)pagina->ponteiros + (i * sizeof(long)), sizeof(long));
+            memcpy((char *)newPage->pointers + ((i - midIndex - 1) * sizeof(long)),
+                   (char *)page->pointers + (i * sizeof(long)), sizeof(long));
         }
 
-        pagina->qtdChaves = meioIndex;
+        page->keyCount = midIndex;
     }
 
-    return novaPagina;
+    return newPage;
 }
 
-// Serve para encontrar a posição em que será colocado a próxima página, decidindo se vai para
-// proximo nó livre salvo no cabeçalho ou se adiciona normalmente se não tiver livre
-long alocarPagina(FILE *arquivoAberto, CabecalhoBPlus *cabecalho)
+// Finds a disk offset for a new page, reusing a freed page from the free list if available.
+long allocatePage(FILE *openFile, BPlusHeader *header)
 {
-    long posNova;
+    long newPos;
 
-    if (cabecalho->proxNolivre != Nulo)
+    if (header->nextFreeNode != NULL_OFFSET)
     {
+        newPos = header->nextFreeNode;
 
-        // Reaproveita o no livre da lista encadeada salva no cabeçalho (o último removido).
-        posNova = cabecalho->proxNolivre;
+        BPlusPage freePage = readPageFromDisk(openFile, newPos, header);
+        header->nextFreeNode = freePage.nextLeaf;
 
-        // Faz a leitura para recuparar os dados do nó apagado, pois lá tem qual é o prox nó livre
-        // salvo.
-        PaginaBPlus paginaLivre = le_pagina_disco(arquivoAberto, posNova, cabecalho);
-
-        // Repassa para o cabeçalho o a posição do nó livre para registro que estava salvo
-        // ou o nulo se não tinha nenhum nó livre anterior.
-        cabecalho->proxNolivre = paginaLivre.proximaFolha;
-
-        free(paginaLivre.chaves);
-        free(paginaLivre.ponteiros);
+        free(freePage.keys);
+        free(freePage.pointers);
     }
     else
     {
-
-        // Se não tiver nó livre, ele faz da maneira normal.
-        fseek(arquivoAberto, 0, SEEK_END);
-        posNova = ftell(arquivoAberto);
+        fseek(openFile, 0, SEEK_END);
+        newPos = ftell(openFile);
     }
 
-    // Atualiza o cabeçalho com o novo nó livre.
-    fseek(arquivoAberto, 0, SEEK_SET);
-    fwrite(cabecalho, sizeof(CabecalhoBPlus), 1, arquivoAberto);
+    fseek(openFile, 0, SEEK_SET);
+    fwrite(header, sizeof(BPlusHeader), 1, openFile);
 
-    return posNova;
+    return newPos;
 }
 
-bool insereChave(FILE *arquivoAberto, CabecalhoBPlus *cabecalho, void *chave, const void *registro,
-                 int (*comparaChaves)(void *x, void *y))
+bool insertKey(FILE *openFile, BPlusHeader *header, void *key, const void *record,
+               int (*compareKeys)(void *x, void *y))
 {
-    int (*compararChaves)(const void *, const void *) =
-        (int (*)(const void *, const void *))comparaChaves;
-    if (!arquivoAberto || !cabecalho || !chave || !registro || !comparaChaves)
+    int (*cmpKeys)(const void *, const void *) =
+        (int (*)(const void *, const void *))compareKeys;
+    if (!openFile || !header || !key || !record || !compareKeys)
     {
-        erro("Parametros invalidos passados para insereChave");
+        errorMsg("Invalid parameters passed to insertKey");
         return false;
     }
 
-    PaginaBPlus paginaNova;
-    // Caso 1: Árvore completamente vazia
-    if (cabecalho->posRaiz == Nulo)
+    BPlusPage newPage;
+    // Case 1: Completely empty tree
+    if (header->rootPos == NULL_OFFSET)
     {
-        // Atribuindo valores iniciais de uma página que se inicia como folha e raiz
-        paginaNova.ehfolha = true;
-        paginaNova.qtdChaves = 1;
-        paginaNova.proximaFolha = Nulo;
+        newPage.isLeaf = true;
+        newPage.keyCount = 1;
+        newPage.nextLeaf = NULL_OFFSET;
 
-        // Aloca espaço na memória RAM para as chaves e registros
-        // Apresenta espaço para o overflow (ordem +1 e +2)
-        paginaNova.chaves = mallocSafe((maxChavesPagina(cabecalho, paginaNova.ehfolha) + 1) *
-                                       cabecalho->tamanhoChave);
-        paginaNova.ponteiros = mallocSafe((maxChavesPagina(cabecalho, paginaNova.ehfolha) + 2) *
-                                          cabecalho->tamanhoRegistro);
+        // Allocate with overflow room
+        newPage.keys = mallocSafe((maxPageKeys(header, newPage.isLeaf) + 1) *
+                                  header->keySize);
+        newPage.pointers = mallocSafe((maxPageKeys(header, newPage.isLeaf) + 2) *
+                                      header->recordSize);
 
-        // Escrevendo no disco a nova página e o primeiro registro
-        memcpy(paginaNova.chaves, chave, cabecalho->tamanhoChave);
-        memcpy(paginaNova.ponteiros, registro, cabecalho->tamanhoRegistro);
+        memcpy(newPage.keys, key, header->keySize);
+        memcpy(newPage.pointers, record, header->recordSize);
 
-        // Define a posição da raiz após o cabeçalho no disco
-        cabecalho->posRaiz = sizeof(CabecalhoBPlus);
-        escreve_pagina_disco(arquivoAberto, cabecalho->posRaiz, &paginaNova, cabecalho);
+        header->rootPos = sizeof(BPlusHeader);
+        writePageToDisk(openFile, header->rootPos, &newPage, header);
 
-        // Atualiza o cabeçalho no início do disco
-        fseek(arquivoAberto, 0, SEEK_SET);
-        fwrite(cabecalho, sizeof(CabecalhoBPlus), 1, arquivoAberto);
+        fseek(openFile, 0, SEEK_SET);
+        fwrite(header, sizeof(BPlusHeader), 1, openFile);
 
-        // Limpeza dos auxiliares na memória RAM
-        free(paginaNova.chaves);
-        free(paginaNova.ponteiros);
+        free(newPage.keys);
+        free(newPage.pointers);
 
         return true;
     }
 
-    // Caso 2: A árvore já possui elementos
-    bool encontrou = false;
-    long caminho[50];
-    int tam_caminho = 0;
+    // Case 2: Tree already contains elements
+    bool found = false;
+    long path[50];
+    int pathLen = 0;
 
-    // Busca a posição da folha para inserção da chave
-    long posFolha = buscarChave(arquivoAberto, &encontrou, cabecalho, chave, comparaChaves, caminho,
-                                &tam_caminho);
+    long leafPos = searchKey(openFile, &found, header, key, compareKeys, path, &pathLen);
 
-    // Caso já haja uma chave com os dados da chave a ser inserida,
-    // ocasiona erro. Não são permitidas chaves iguais.
-    if (encontrou)
+    if (found)
     {
-        erro("Chave já cadastrada");
+        errorMsg("Key already registered");
         return false;
     }
 
-    // Utiliza a página folha do disco na memória RAM
-    PaginaBPlus paginaAtual = le_pagina_disco(arquivoAberto, posFolha, cabecalho);
-    // Realiza a inserção de traz para a frente na memória
-    int i = paginaAtual.qtdChaves - 1;
+    BPlusPage currentPage = readPageFromDisk(openFile, leafPos, header);
+    int i = currentPage.keyCount - 1;
     while (i >= 0)
     {
-        // Pega a chave atual e compara com a nova chave, isso garante que a
-        // a inserção acontecerá de forma que as chaves estejam em
-        // ordem crescente
-        void *chaveAtual = (char *)paginaAtual.chaves + (i * cabecalho->tamanhoChave);
+        void *currentKey = (char *)currentPage.keys + (i * header->keySize);
 
-        // Se a nova chave for menor que a chave atual do ciclo,
-        // empurra a atual para a direita
-        if (compararChaves(chave, chaveAtual) < 0)
+        if (cmpKeys(key, currentKey) < 0)
         {
-            memcpy((char *)paginaAtual.chaves + ((i + 1) * cabecalho->tamanhoChave),
-                   (char *)chaveAtual, cabecalho->tamanhoChave);
-            void *regAtual = (char *)paginaAtual.ponteiros + (i * cabecalho->tamanhoRegistro);
-            memcpy((char *)paginaAtual.ponteiros + ((i + 1) * cabecalho->tamanhoRegistro), regAtual,
-                   cabecalho->tamanhoRegistro);
+            memcpy((char *)currentPage.keys + ((i + 1) * header->keySize),
+                   (char *)currentKey, header->keySize);
+            void *currentRecord = (char *)currentPage.pointers + (i * header->recordSize);
+            memcpy((char *)currentPage.pointers + ((i + 1) * header->recordSize),
+                   currentRecord, header->recordSize);
             i--;
         }
         else
         {
-            break; // Encontrou a posição correta de inserção, não é necessário realizar mais
-                   // avaliações.
+            break;
         }
     }
-    // Insere, de forma ordenada, a nova chave e registro na posição vaga
-    memcpy((char *)paginaAtual.chaves + ((i + 1) * cabecalho->tamanhoChave), (char *)chave,
-           cabecalho->tamanhoChave);
-    memcpy((char *)paginaAtual.ponteiros + ((i + 1) * cabecalho->tamanhoRegistro), (char *)registro,
-           cabecalho->tamanhoRegistro);
 
-    paginaAtual.qtdChaves++;
+    memcpy((char *)currentPage.keys + ((i + 1) * header->keySize), (char *)key,
+           header->keySize);
+    memcpy((char *)currentPage.pointers + ((i + 1) * header->recordSize), (char *)record,
+           header->recordSize);
 
-    // Inicializa as variáveis para o loop da cisão
-    long posAtual = posFolha;
-    int indexCaminho = tam_caminho - 1;
+    currentPage.keyCount++;
 
-    // Aloca espaço para a chave que subirá para o nó pai em caso de
-    // overflow.
-    void *chavePromovida = mallocSafe(cabecalho->tamanhoChave);
-    memcpy(chavePromovida, chave, cabecalho->tamanhoChave);
+    long currentPos = leafPos;
+    int pathIndex = pathLen - 1;
 
-    long posNovaPaginaDireita = Nulo;
+    void *promotedKey = mallocSafe(header->keySize);
+    memcpy(promotedKey, key, header->keySize);
 
-    // Enquanto houver overflow, ou seja, a quantidade de chaves
-    // for maior que o a ordem, realiza o processo de cisão de baixo para cima.
-    while (paginaAtual.qtdChaves > cabecalho->ordemP - 1)
+    long newRightPagePos = NULL_OFFSET;
+
+    // Split bottom-up while overflow occurs
+    while (currentPage.keyCount > header->orderP - 1)
     {
-        PaginaBPlus paginaPai;
-        PaginaBPlus *novaPagina = NULL;
-        long posPai = Nulo;
+        BPlusPage parentPage;
+        BPlusPage *splitRightPage = NULL;
+        long parentPos = NULL_OFFSET;
 
-        // Se indexCaminho < 0, significa que a raiz principal estourou, será necessário
-        // um novo nó pai, ou seja, uma nova raiz para a árvore. A altura da árvore aumenta em 1.
-        if (indexCaminho < 0)
+        if (pathIndex < 0)
         {
-            // Inicializa paginaPai e aloca suas chaves e ponteiros.
-            paginaPai.ehfolha = false;
-            paginaPai.qtdChaves = 0;
-            paginaPai.proximaFolha = Nulo;
+            // Root split: create a new root page, increasing tree height by 1
+            parentPage.isLeaf = false;
+            parentPage.keyCount = 0;
+            parentPage.nextLeaf = NULL_OFFSET;
 
-            paginaPai.chaves = mallocSafe((maxChavesPagina(cabecalho, paginaPai.ehfolha) + 1) *
-                                          cabecalho->tamanhoChave);
-            paginaPai.ponteiros =
-                mallocSafe((maxChavesPagina(cabecalho, paginaPai.ehfolha) + 2) * sizeof(long));
+            parentPage.keys = mallocSafe((maxPageKeys(header, parentPage.isLeaf) + 1) *
+                                         header->keySize);
+            parentPage.pointers =
+                mallocSafe((maxPageKeys(header, parentPage.isLeaf) + 2) * sizeof(long));
 
-            long *ponteirosPai = (long *)paginaPai.ponteiros;
-            ponteirosPai[0] = posAtual;
+            long *parentPointers = (long *)parentPage.pointers;
+            parentPointers[0] = currentPos;
         }
         else
         {
-            // Se possui um pai no caminho percorrido, lê ele no disco
-            posPai = caminho[indexCaminho];
-            paginaPai = le_pagina_disco(arquivoAberto, posPai, cabecalho);
+            parentPos = path[pathIndex];
+            parentPage = readPageFromDisk(openFile, parentPos, header);
         }
 
-        // Divide-se a página atual ao meio por meio da cisão,
-        // novaPagina recebe a metade direita e chave promovida
-        // se recebe o elemento do meio.
-        novaPagina = cisaoPagina(&paginaAtual, cabecalho, chavePromovida);
+        splitRightPage = splitPage(&currentPage, header, promotedKey);
+        newRightPagePos = allocatePage(openFile, header);
 
-        // Serve para conseguir a posição que vai colocar a página garantindo que será salvo em um
-        // nó livre ou no final.
-        posNovaPaginaDireita = alocarPagina(arquivoAberto, cabecalho);
-
-        // Atualiza a lista encadeada de folhas.
-        if (paginaAtual.ehfolha)
+        // Update linked list of leaf pages
+        if (currentPage.isLeaf)
         {
-            novaPagina->proximaFolha = paginaAtual.proximaFolha;
-            paginaAtual.proximaFolha = posNovaPaginaDireita;
+            splitRightPage->nextLeaf = currentPage.nextLeaf;
+            currentPage.nextLeaf = newRightPagePos;
         }
 
-        // Inserção da chave promovida no nó pai.
-        int j = paginaPai.qtdChaves - 1;
-        long *ponteirosPai = (long *)paginaPai.ponteiros;
+        // Insert promoted key into parent page
+        int j = parentPage.keyCount - 1;
+        long *parentPointers = (long *)parentPage.pointers;
 
-        // Loop responsável por arrastar, de trás para frente, as
-        // chaves maiores para a direita, reorganizando os ponteiros do nó pai.
         while (j >= 0)
         {
-            void *chavePaiAtual = (char *)paginaPai.chaves + (j * cabecalho->tamanhoChave);
-            if (comparaChaves(chavePromovida, chavePaiAtual) < 0)
+            void *currentParentKey = (char *)parentPage.keys + (j * header->keySize);
+            if (compareKeys(promotedKey, currentParentKey) < 0)
             {
-                memcpy((char *)paginaPai.chaves + ((j + 1) * cabecalho->tamanhoChave),
-                       chavePaiAtual, cabecalho->tamanhoChave);
-                ponteirosPai[j + 2] = ponteirosPai[j + 1];
+                memcpy((char *)parentPage.keys + ((j + 1) * header->keySize),
+                       currentParentKey, header->keySize);
+                parentPointers[j + 2] = parentPointers[j + 1];
                 j--;
             }
             else
@@ -587,660 +500,457 @@ bool insereChave(FILE *arquivoAberto, CabecalhoBPlus *cabecalho, void *chave, co
             }
         }
 
-        // Insere a chave promovida no nó pai.
-        memcpy((char *)paginaPai.chaves + ((j + 1) * cabecalho->tamanhoChave), chavePromovida,
-               cabecalho->tamanhoChave);
+        memcpy((char *)parentPage.keys + ((j + 1) * header->keySize), promotedKey,
+               header->keySize);
 
-        // Insere o ponteiro para a inserção de uma próxima chave a direita.
-        ponteirosPai[j + 2] = posNovaPaginaDireita;
-        paginaPai.qtdChaves++;
+        parentPointers[j + 2] = newRightPagePos;
+        parentPage.keyCount++;
 
-        // Salva as duas páginas resultantes da cisão: folha e página a direita
-        escreve_pagina_disco(arquivoAberto, posAtual, &paginaAtual, cabecalho);
-        escreve_pagina_disco(arquivoAberto, posNovaPaginaDireita, novaPagina, cabecalho);
+        writePageToDisk(openFile, currentPos, &currentPage, header);
+        writePageToDisk(openFile, newRightPagePos, splitRightPage, header);
 
-        // limpeza de auxiliares
-        free(novaPagina->chaves);
-        free(novaPagina->ponteiros);
-        free(novaPagina);
+        free(splitRightPage->keys);
+        free(splitRightPage->pointers);
+        free(splitRightPage);
 
-        free(paginaAtual.chaves);
-        free(paginaAtual.ponteiros);
+        free(currentPage.keys);
+        free(currentPage.pointers);
 
-        // Se indexCaminho < 0, foi criada uma nova raiz para toda a
-        // árvore. Portanto, os processos de cisão são finalizados.
-        if (indexCaminho < 0)
+        if (pathIndex < 0)
         {
-            long posNovaRaiz = alocarPagina(arquivoAberto, cabecalho);
-            escreve_pagina_disco(arquivoAberto, posNovaRaiz, &paginaPai, cabecalho);
+            long newRootPos = allocatePage(openFile, header);
+            writePageToDisk(openFile, newRootPos, &parentPage, header);
 
-            cabecalho->posRaiz = posNovaRaiz;
-            fseek(arquivoAberto, 0, SEEK_SET);
-            fwrite(cabecalho, sizeof(CabecalhoBPlus), 1, arquivoAberto);
+            header->rootPos = newRootPos;
+            fseek(openFile, 0, SEEK_SET);
+            fwrite(header, sizeof(BPlusHeader), 1, openFile);
 
-            free(paginaPai.chaves);
-            free(paginaPai.ponteiros);
-            free(chavePromovida);
+            free(parentPage.keys);
+            free(parentPage.pointers);
+            free(promotedKey);
             return true;
         }
 
-        // Ajuste das variáveis para a próxima iteração
-        paginaAtual = paginaPai;
-        posAtual = posPai;
-        indexCaminho--;
+        currentPage = parentPage;
+        currentPos = parentPos;
+        pathIndex--;
     }
 
-    // Salva a última alteração do nó atual no disco
-    escreve_pagina_disco(arquivoAberto, posAtual, &paginaAtual, cabecalho);
+    writePageToDisk(openFile, currentPos, &currentPage, header);
 
-    // Última limpeza de auxiliares
-    free(paginaAtual.ponteiros);
-    free(paginaAtual.chaves);
-    free(chavePromovida);
+    free(currentPage.pointers);
+    free(currentPage.keys);
+    free(promotedKey);
     return true;
 }
 
-void redistribuicao(PaginaBPlus *atual, PaginaBPlus *irmao, bool ehEsq, int idxFilhoAtual,
-                    PaginaBPlus *pai, CabecalhoBPlus *cabecalho)
+void redistributePages(BPlusPage *current, BPlusPage *sibling, bool isLeft,
+                       int currentChildIdx, BPlusPage *parent, BPlusHeader *header)
 {
-
-    if (atual->ehfolha)
+    if (current->isLeaf)
     {
-
-        if (ehEsq)
+        if (isLeft)
         {
-            // Redistribuição de irmão esquerdo (folha)
+            // Redistribute from left leaf sibling
+            memmove((char *)current->keys + header->keySize, current->keys,
+                    current->keyCount * header->keySize);
+            memmove((char *)current->pointers + header->recordSize, current->pointers,
+                    current->keyCount * header->recordSize);
 
-            // Abre espaço no início do nó atual para 1 elemento
-            memmove((char *)atual->chaves + cabecalho->tamanhoChave, atual->chaves,
-                    atual->qtdChaves * cabecalho->tamanhoChave);
-            memmove((char *)atual->ponteiros + cabecalho->tamanhoRegistro, atual->ponteiros,
-                    atual->qtdChaves * cabecalho->tamanhoRegistro);
+            void *lastSiblingKey =
+                (char *)sibling->keys + ((sibling->keyCount - 1) * header->keySize);
+            void *lastSiblingReg =
+                (char *)sibling->pointers + ((sibling->keyCount - 1) * header->recordSize);
 
-            // Copia a última chave e registro do irmão esquerdo para a primeira
-            // posição do atual
-            void *ultimaChaveIrmao =
-                (char *)irmao->chaves + ((irmao->qtdChaves - 1) * cabecalho->tamanhoChave);
-            void *ultimoRegIrmao =
-                (char *)irmao->ponteiros + ((irmao->qtdChaves - 1) * cabecalho->tamanhoRegistro);
+            memcpy(current->keys, lastSiblingKey, header->keySize);
+            memcpy(current->pointers, lastSiblingReg, header->recordSize);
 
-            memcpy(atual->chaves, ultimaChaveIrmao, cabecalho->tamanhoChave);
-            memcpy(atual->ponteiros, ultimoRegIrmao, cabecalho->tamanhoRegistro);
+            sibling->keyCount--;
+            current->keyCount++;
 
-            // Atualiza as quantidades
-            irmao->qtdChaves--;
-            atual->qtdChaves++;
-
-            // Na folha, atualiza a chave do pai para refletir o novo menor elemento
-            // do nó atual
-            void *chavePai = (char *)pai->chaves + ((idxFilhoAtual - 1) * cabecalho->tamanhoChave);
-            memcpy(chavePai, atual->chaves, cabecalho->tamanhoChave);
+            // Update separator key in parent to reflect new minimum key in current leaf
+            void *parentKey = (char *)parent->keys + ((currentChildIdx - 1) * header->keySize);
+            memcpy(parentKey, current->keys, header->keySize);
         }
         else
         {
-            // Redistribuição de irmão direito (folha)
+            // Redistribute from right leaf sibling
+            void *destKey =
+                (char *)current->keys + (current->keyCount * header->keySize);
+            void *destReg =
+                (char *)current->pointers + (current->keyCount * header->recordSize);
 
-            // Copia a primeira chave e registro do irmão direito para o final do nó
-            // atual
-            void *destinoChave =
-                (char *)atual->chaves + (atual->qtdChaves * cabecalho->tamanhoChave);
-            void *destinoReg =
-                (char *)atual->ponteiros + (atual->qtdChaves * cabecalho->tamanhoRegistro);
+            memcpy(destKey, sibling->keys, header->keySize);
+            memcpy(destReg, sibling->pointers, header->recordSize);
 
-            memcpy(destinoChave, irmao->chaves, cabecalho->tamanhoChave);
-            memcpy(destinoReg, irmao->ponteiros, cabecalho->tamanhoRegistro);
+            memmove(sibling->keys, (char *)sibling->keys + header->keySize,
+                    (sibling->keyCount - 1) * header->keySize);
+            memmove(sibling->pointers, (char *)sibling->pointers + header->recordSize,
+                    (sibling->keyCount - 1) * header->recordSize);
 
-            // Desloca os elementos restantes do irmão direito para a esquerda
-            memmove(irmao->chaves, (char *)irmao->chaves + cabecalho->tamanhoChave,
-                    (irmao->qtdChaves - 1) * cabecalho->tamanhoChave);
-            memmove(irmao->ponteiros, (char *)irmao->ponteiros + cabecalho->tamanhoRegistro,
-                    (irmao->qtdChaves - 1) * cabecalho->tamanhoRegistro);
+            sibling->keyCount--;
+            current->keyCount++;
 
-            // Atualiza as quantidades
-            irmao->qtdChaves--;
-            atual->qtdChaves++;
-
-            // Na folha, atualiza a chave do pai para refletir a nova primeira chave
-            // do irmão direito
-            void *chavePai = (char *)pai->chaves + (idxFilhoAtual * cabecalho->tamanhoChave);
-            memcpy(chavePai, irmao->chaves, cabecalho->tamanhoChave);
+            // Update separator key in parent to reflect new first key in right leaf
+            void *parentKey = (char *)parent->keys + (currentChildIdx * header->keySize);
+            memcpy(parentKey, sibling->keys, header->keySize);
         }
     }
     else
     {
-        // Redistribuicao para nós internos
-        if (ehEsq)
+        // Redistribution for internal pages
+        if (isLeft)
         {
-            // Abre espaço para 1 chave e 1 ponteiro (long) no início do nó atual
-            memmove((char *)atual->chaves + cabecalho->tamanhoChave, atual->chaves,
-                    atual->qtdChaves * cabecalho->tamanhoChave);
-            memmove((long *)atual->ponteiros + 1, atual->ponteiros,
-                    (atual->qtdChaves + 1) * sizeof(long));
+            memmove((char *)current->keys + header->keySize, current->keys,
+                    current->keyCount * header->keySize);
+            memmove((long *)current->pointers + 1, current->pointers,
+                    (current->keyCount + 1) * sizeof(long));
 
-            // A chave do pai desce para a primeira posição do atual
-            void *chavePai = (char *)pai->chaves + ((idxFilhoAtual - 1) * cabecalho->tamanhoChave);
-            memcpy(atual->chaves, chavePai, cabecalho->tamanhoChave);
+            void *parentKey = (char *)parent->keys + ((currentChildIdx - 1) * header->keySize);
+            memcpy(current->keys, parentKey, header->keySize);
 
-            // O último ponteiro de filho do irmão esquerdo vira o primeiro do atual
-            long *ultimoPonteiroIrmao = (long *)irmao->ponteiros + irmao->qtdChaves;
-            long *primeiroPonteiroAtual = (long *)atual->ponteiros;
-            *primeiroPonteiroAtual = *ultimoPonteiroIrmao;
+            long *lastSiblingPtr = (long *)sibling->pointers + sibling->keyCount;
+            long *firstCurrentPtr = (long *)current->pointers;
+            *firstCurrentPtr = *lastSiblingPtr;
 
-            // A última chave do irmão sobe para o pai
-            void *ultimaChaveIrmao =
-                (char *)irmao->chaves + ((irmao->qtdChaves - 1) * cabecalho->tamanhoChave);
-            memcpy(chavePai, ultimaChaveIrmao, cabecalho->tamanhoChave);
+            void *lastSiblingKey =
+                (char *)sibling->keys + ((sibling->keyCount - 1) * header->keySize);
+            memcpy(parentKey, lastSiblingKey, header->keySize);
 
-            irmao->qtdChaves--;
-            atual->qtdChaves++;
+            sibling->keyCount--;
+            current->keyCount++;
         }
         else
         {
-            // A chave do pai desce para o final do nó atual
-            void *destinoChave =
-                (char *)atual->chaves + (atual->qtdChaves * cabecalho->tamanhoChave);
-            void *chavePai = (char *)pai->chaves + (idxFilhoAtual * cabecalho->tamanhoChave);
-            memcpy(destinoChave, chavePai, cabecalho->tamanhoChave);
+            void *destKey =
+                (char *)current->keys + (current->keyCount * header->keySize);
+            void *parentKey = (char *)parent->keys + (currentChildIdx * header->keySize);
+            memcpy(destKey, parentKey, header->keySize);
 
-            // O primeiro ponteiro do irmão direito vira o último ponteiro do atual
-            long *primeiroPonteiroIrmao = (long *)irmao->ponteiros;
-            long *destinoPonteiro = (long *)atual->ponteiros + (atual->qtdChaves + 1);
-            *destinoPonteiro = *primeiroPonteiroIrmao;
+            long *firstSiblingPtr = (long *)sibling->pointers;
+            long *destPtr = (long *)current->pointers + (current->keyCount + 1);
+            *destPtr = *firstSiblingPtr;
 
-            // A primeira chave do irmão direito sobe para o pai
-            memcpy(chavePai, irmao->chaves, cabecalho->tamanhoChave);
+            memcpy(parentKey, sibling->keys, header->keySize);
 
-            // Desloca as chaves e ponteiros restantes do irmão direito para a
-            // esquerda
-            memmove(irmao->chaves, (char *)irmao->chaves + cabecalho->tamanhoChave,
-                    (irmao->qtdChaves - 1) * cabecalho->tamanhoChave);
-            memmove(irmao->ponteiros, (long *)irmao->ponteiros + 1,
-                    irmao->qtdChaves * sizeof(long));
+            memmove(sibling->keys, (char *)sibling->keys + header->keySize,
+                    (sibling->keyCount - 1) * header->keySize);
+            memmove(sibling->pointers, (long *)sibling->pointers + 1,
+                    sibling->keyCount * sizeof(long));
 
-            irmao->qtdChaves--;
-            atual->qtdChaves++;
+            sibling->keyCount--;
+            current->keyCount++;
         }
     }
 }
 
-void concatenacao(FILE *arquivo, PaginaBPlus *atual, PaginaBPlus *irmao, const void *chavePai,
-                  CabecalhoBPlus *cabecalho)
+void concatenatePages(FILE *file, BPlusPage *current, BPlusPage *sibling,
+                      const void *parentKey, BPlusHeader *header)
 {
+    void *destKeys = (char *)current->keys + (current->keyCount * header->keySize);
 
-    // local onde as novas chaves começarão a ser inseridas na página atual
-    void *destinoChaves = (char *)atual->chaves + (atual->qtdChaves * cabecalho->tamanhoChave);
-
-    // Fusão para nós folhas:
-    if (atual->ehfolha)
+    if (current->isLeaf)
     {
-        // copia as chaves do irmão
-        memcpy(destinoChaves, irmao->chaves, irmao->qtdChaves * cabecalho->tamanhoChave);
+        memcpy(destKeys, sibling->keys, sibling->keyCount * header->keySize);
 
-        // Copia os registros do irmão
-        void *destinoRegistros =
-            (char *)atual->ponteiros + (atual->qtdChaves * cabecalho->tamanhoRegistro);
-        memcpy(destinoRegistros, irmao->ponteiros, irmao->qtdChaves * cabecalho->tamanhoRegistro);
+        void *destRecords =
+            (char *)current->pointers + (current->keyCount * header->recordSize);
+        memcpy(destRecords, sibling->pointers, sibling->keyCount * header->recordSize);
 
-        // atualizar a lista encadeada de folhas, apontando para a folha seguinte
-        atual->proximaFolha = irmao->proximaFolha;
-
-        // atualiza a quantidade total de chaves
-        atual->qtdChaves += irmao->qtdChaves;
-
-        // fusão para nós de páginas internas
+        current->nextLeaf = sibling->nextLeaf;
+        current->keyCount += sibling->keyCount;
     }
     else
     {
-
-        if (chavePai != NULL)
+        if (parentKey != NULL)
         {
-            // desce a chave do pai na chave livre
-            memcpy(destinoChaves, chavePai, cabecalho->tamanhoChave);
-            // atualiza a chave destino para a proxima chave livre
-            destinoChaves = (char *)destinoChaves + cabecalho->tamanhoChave;
-
-            // atualiza a quantidade de chaves agora que aumentou 1 com o pai
-            atual->qtdChaves++;
+            memcpy(destKeys, parentKey, header->keySize);
+            destKeys = (char *)destKeys + header->keySize;
+            current->keyCount++;
         }
 
-        // copia as chaves do irmão para o nó atual
-        memcpy(destinoChaves, irmao->chaves, irmao->qtdChaves * cabecalho->tamanhoChave);
-        // traz o local destinado para colocar os novos ponteiros
-        void *destinoPonteiros = (long *)atual->ponteiros + atual->qtdChaves;
-        // Trazendo os filhos do irmão
-        memcpy(destinoPonteiros, irmao->ponteiros, (irmao->qtdChaves + 1) * sizeof(long));
+        memcpy(destKeys, sibling->keys, sibling->keyCount * header->keySize);
+        void *destPointers = (long *)current->pointers + current->keyCount;
+        memcpy(destPointers, sibling->pointers, (sibling->keyCount + 1) * sizeof(long));
 
-        // atualiza a quantidade de chaves, sendo q vai ser o atual + irmão
-        atual->qtdChaves += irmao->qtdChaves;
+        current->keyCount += sibling->keyCount;
     }
 }
 
-bool removeChave(FILE *arquivoAberto, CabecalhoBPlus *cabecalho, void *chave,
-                 int (*comparaChaves)(void *x, void *y))
+bool removeKey(FILE *openFile, BPlusHeader *header, void *key,
+               int (*compareKeys)(void *x, void *y))
 {
-
-    if (!arquivoAberto || !cabecalho || !chave || !comparaChaves)
+    if (!openFile || !header || !key || !compareKeys)
     {
-        erro("Parametros invalidos passados para removeChave");
-        return false;
-    }
-    // Se é árvore vazia, nada a remover
-    if (cabecalho->posRaiz == Nulo)
-    {
+        errorMsg("Invalid parameters passed to removeKey");
         return false;
     }
 
-    bool encontrou = false;
-    // Vetor para guardar os offsets dos pais.
-    long caminho[50];
-    int tam_caminho = 0;
-    long posFolha = buscarChave(arquivoAberto, &encontrou, cabecalho, chave, comparaChaves, caminho,
-                                &tam_caminho);
-    // caso não tenha encontrado a chave, ela não existe na árvore
-    if (!encontrou || posFolha == -1)
+    if (header->rootPos == NULL_OFFSET)
     {
-        erro("Chave não encontrada");
         return false;
     }
-    // Agora caso encontrou, faz a leitura da pagina do disco e carrega tudo da
-    // folha
-    PaginaBPlus folha = le_pagina_disco(arquivoAberto, posFolha, cabecalho);
 
-    // Procura o indice exato da chave dentro da página folha
-    int indice = 0;
-    while (indice < folha.qtdChaves &&
-           comparaChaves(chave, (char *)folha.chaves + (indice * cabecalho->tamanhoChave)) > 0)
+    bool found = false;
+    long path[50];
+    int pathLen = 0;
+    long leafPos = searchKey(openFile, &found, header, key, compareKeys, path, &pathLen);
+
+    if (!found || leafPos == -1)
     {
-        indice++;
+        errorMsg("Key not found");
+        return false;
     }
-    // Calcula quantos elementos existem à direita da chave que quer apagar
-    int numElementosParaDeslocar = folha.qtdChaves - 1 - indice;
-    // Se tiver realmente que se deslocar, então
-    if (numElementosParaDeslocar > 0)
+
+    BPlusPage leaf = readPageFromDisk(openFile, leafPos, header);
+
+    int index = 0;
+    while (index < leaf.keyCount &&
+           compareKeys(key, (char *)leaf.keys + (index * header->keySize)) > 0)
     {
-        // Posição da chave que foi apagada
-        void *destinoChave = (char *)folha.chaves + (indice * cabecalho->tamanhoChave);
-        
-        // Descobrir onde começa o bloco de chaves que precisa ser arrastado para a
-        // esquerda, ou seja, uma a direita da que foi apagada
-        void *origemChave = (char *)folha.chaves + ((indice + 1) * cabecalho->tamanhoChave);
-
-        // O Deslocamento das Chaves:
-        // Primeiro - pega os dados começando da chave que está à direita
-        // Segundo - arrasta/cola eles por cima do buraco (sobrescrevendo a chave antiga)
-        // Terceiro - Ele copia e empurra a quantidade de numElementosParaDeslocar
-        memmove(destinoChave, origemChave, numElementosParaDeslocar * cabecalho->tamanhoChave);
-        // OBS: Fica sobrando uma chave a mais no final, mas não é problema, pois
-        // após o if colocamos um folha.qtdChaves--; ditando q a última chave não
-        // conta, que é essa replicada
-
-        // Mesma coisa do deslocamento de chaves, porém para os registros.
-        void *destinoRegistro = (char *)folha.ponteiros + (indice * cabecalho->tamanhoRegistro);
-        void *origemRegistro =
-            (char *)folha.ponteiros + ((indice + 1) * cabecalho->tamanhoRegistro);
-        memmove(destinoRegistro, origemRegistro,
-                numElementosParaDeslocar * cabecalho->tamanhoRegistro);
+        index++;
     }
-    // Termina a exclusão de vez
-    folha.qtdChaves--;
 
-    // Verifica as regras da Árvore B+ de chaves mínimas.
-
-    int minimoChaves = minChavesPagina(cabecalho, folha.ehfolha);
-
-    // Cenário em que é remoção simples e não deu underflow, ou seja, não ficou
-    // menos que o mínimo.
-    if (folha.qtdChaves >= minimoChaves || posFolha == cabecalho->posRaiz)
+    int elementsToShift = leaf.keyCount - 1 - index;
+    if (elementsToShift > 0)
     {
-        // Sala no disco
-        escreve_pagina_disco(arquivoAberto, posFolha, &folha, cabecalho);
+        void *destKey = (char *)leaf.keys + (index * header->keySize);
+        void *srcKey = (char *)leaf.keys + ((index + 1) * header->keySize);
+        memmove(destKey, srcKey, elementsToShift * header->keySize);
 
-        free(folha.chaves);
-        free(folha.ponteiros);
+        void *destRecord = (char *)leaf.pointers + (index * header->recordSize);
+        void *srcRecord = (char *)leaf.pointers + ((index + 1) * header->recordSize);
+        memmove(destRecord, srcRecord, elementsToShift * header->recordSize);
+    }
+
+    leaf.keyCount--;
+
+    int minKeys = minPageKeys(header, leaf.isLeaf);
+
+    // Simple removal without underflow
+    if (leaf.keyCount >= minKeys || leafPos == header->rootPos)
+    {
+        writePageToDisk(openFile, leafPos, &leaf, header);
+
+        free(leaf.keys);
+        free(leaf.pointers);
         return true;
     }
 
-    // Cenário em que deu underflow, ou seja, ficou menos que o mínimo:
-    // Salva o estado atual da folha no disco antes de acionar o balanceamento
-    escreve_pagina_disco(arquivoAberto, posFolha, &folha, cabecalho);
+    // Underflow occurred: persist current leaf state and rebalance bottom-up
+    writePageToDisk(openFile, leafPos, &leaf, header);
 
-    // Chama a função recursiva para tratar redistribuições e fusões na folha e
-    // subir até a raiz se necessário
-    BalancearArvoreUnderflow(arquivoAberto, cabecalho, posFolha, caminho, tam_caminho);
+    rebalanceUnderflow(openFile, header, leafPos, path, pathLen);
 
-    free(folha.chaves);
-    free(folha.ponteiros);
+    free(leaf.keys);
+    free(leaf.pointers);
     return true;
 }
 
-void BalancearArvoreUnderflow(FILE *arquivoAberto, CabecalhoBPlus *cabecalho, long posNoAtual,
-                              long *caminho, int tam_caminho)
+void rebalanceUnderflow(FILE *openFile, BPlusHeader *header, long currentNodePos,
+                        long *path, int pathLen)
 {
-
-    // RAIZ VAZIA (Diminuição da altura da árvore)
-    // Ou já veio vazia ou a recursão foi subindo em cascata e chegou no topo
-    // absoluto. A raiz não tem pai, então é impossível fazer redistribuição ou
-    // fusão com ela, ou seja, chegamos no limite.
-    if (posNoAtual == cabecalho->posRaiz)
+    // Empty root case (tree height reduction)
+    if (currentNodePos == header->rootPos)
     {
-        PaginaBPlus raiz = le_pagina_disco(arquivoAberto, posNoAtual, cabecalho);
+        BPlusPage root = readPageFromDisk(openFile, currentNodePos, header);
 
-        // Caso raiz tinha apenas 1 chave e 2 filhos.
-        // E ocorre uma fusão aqueles 2 filhos da raiz se juntaram em 1 só.
-        // Então chave separadora da raiz é deletada.
-        // A raiz passa a ter 0 chaves e 1 único ponteiro apontando para o filho
-        // agora único
-        if (!raiz.ehfolha && raiz.qtdChaves == 0)
+        if (!root.isLeaf && root.keyCount == 0)
         {
+            long newRoot = *((long *)root.pointers + 0);
 
-            // O filho restante que está em P[0] é promovido e se torna a nova Raiz da
-            // árvore.
-            long novaRaiz = *((long *)raiz.ponteiros + 0);
+            header->rootPos = newRoot;
+            root.nextLeaf = header->nextFreeNode;
+            writePageToDisk(openFile, currentNodePos, &root, header);
 
-            // Atualiza no cabeçalho
-            cabecalho->posRaiz = novaRaiz;
+            header->nextFreeNode = currentNodePos;
 
-            // Atualiza a raiz antiga para ter o valor do Nó livre que foi removido
-            // antes ou nulo que estava salvo no cabeçalho
-            raiz.proximaFolha = cabecalho->proxNolivre;
-
-            // Atualiza a raiz no disco
-            escreve_pagina_disco(arquivoAberto, posNoAtual, &raiz, cabecalho);
-
-            // Atualiza o cabeçalho para salvar a posição desse recém removido
-            cabecalho->proxNolivre = posNoAtual;
-
-            // Volta o ponteiro do disco para o cabeçalho
-            fseek(arquivoAberto, 0, SEEK_SET);
-
-            // Atualiza o cabeçalho no disco
-            fwrite(cabecalho, sizeof(CabecalhoBPlus), 1, arquivoAberto);
+            fseek(openFile, 0, SEEK_SET);
+            fwrite(header, sizeof(BPlusHeader), 1, openFile);
         }
-        // libera os ponteiros/vetores
-        free(raiz.chaves);
-        free(raiz.ponteiros);
+
+        free(root.keys);
+        free(root.pointers);
         return;
     }
 
-    // Primeiro - Carrega o nó pai do Nó Atual usando o rastro feito lá no
-    // buscarChaves
+    long parentPos = path[pathLen - 1];
+    BPlusPage parent = readPageFromDisk(openFile, parentPos, header);
+    BPlusPage currentNode = readPageFromDisk(openFile, currentNodePos, header);
 
-    long posPai = caminho[tam_caminho - 1];
-    PaginaBPlus pai = le_pagina_disco(arquivoAberto, posPai, cabecalho);
-    PaginaBPlus noAtual = le_pagina_disco(arquivoAberto, posNoAtual, cabecalho);
+    int minKeys = minPageKeys(header, currentNode.isLeaf);
+    int minParentKeys = minPageKeys(header, false);
 
-    //  Usa para Nó atual e seus irmões para saber o minimo de chaves
-    int minimoChaves = minChavesPagina(cabecalho, noAtual.ehfolha);
-    // Como o pai é sempre página interna, então pode mandar como falso para folha.
-    int minimoChavesPai = minChavesPagina(cabecalho, false);
-    // Segundo - Encontra o index do Nó atual por meio dos ponteiros do pai, para
-    // poder encontrar os irmaos
-    int idxFilhoAtual = 0;
-    while (idxFilhoAtual <= pai.qtdChaves &&
-           *((long *)pai.ponteiros + idxFilhoAtual) != posNoAtual)
+    int currentChildIdx = 0;
+    while (currentChildIdx <= parent.keyCount &&
+           *((long *)parent.pointers + currentChildIdx) != currentNodePos)
     {
-        idxFilhoAtual++;
-    }
-    // Terceiro - Caso tenha irmãos a esquerda ou direita, é determinado a sua
-    // posição (offsets)
-    long posIrmaoEsq;
-    if (idxFilhoAtual > 0)
-    {
-        // Se a condição for verdadeira, pegamos o ponteiro imediatamente anterior
-        posIrmaoEsq = *((long *)pai.ponteiros + (idxFilhoAtual - 1));
-    }
-    else
-    {
-        // Se for falsa, não existe ninguém à esquerda
-        posIrmaoEsq = Nulo;
+        currentChildIdx++;
     }
 
-    long posIrmaoDir;
-    if (idxFilhoAtual < pai.qtdChaves)
-    {
-        // Se a condição for verdadeira, pegamos o ponteiro imediatamente seguinte
-        posIrmaoDir = *((long *)pai.ponteiros + (idxFilhoAtual + 1));
-    }
-    else
-    {
-        // Se for falsa, não existe ninguém à direita
-        posIrmaoDir = Nulo;
-    }
-    // Variável para saber se deu para fazer só com redistribuição a esquerda ou a
-    // direita resolve
-    bool resolvido = false;
+    long leftSiblingPos = (currentChildIdx > 0)
+                              ? *((long *)parent.pointers + (currentChildIdx - 1))
+                              : NULL_OFFSET;
 
-    // Tentativa de redistribuição a esquerda
+    long rightSiblingPos = (currentChildIdx < parent.keyCount)
+                               ? *((long *)parent.pointers + (currentChildIdx + 1))
+                               : NULL_OFFSET;
 
-    if (posIrmaoEsq != Nulo)
+    bool resolved = false;
+
+    // Try redistribution from left sibling
+    if (leftSiblingPos != NULL_OFFSET)
     {
-        PaginaBPlus irmaoEsq = le_pagina_disco(arquivoAberto, posIrmaoEsq, cabecalho);
+        BPlusPage leftSibling = readPageFromDisk(openFile, leftSiblingPos, header);
 
-        // Verifica caso o irmão a esquerda tenha o suficiente para redistribuir
-        if (irmaoEsq.qtdChaves > minimoChaves)
+        if (leftSibling.keyCount > minKeys)
         {
-            redistribuicao(&noAtual, &irmaoEsq, true, idxFilhoAtual, &pai, cabecalho);
+            redistributePages(&currentNode, &leftSibling, true, currentChildIdx, &parent, header);
 
-            // Salva todas as páginas que foram modificadas usando redistribuição por
-            // meio memória RAM dentro do disco
-            escreve_pagina_disco(arquivoAberto, posNoAtual, &noAtual, cabecalho);
-            escreve_pagina_disco(arquivoAberto, posIrmaoEsq, &irmaoEsq, cabecalho);
-            escreve_pagina_disco(arquivoAberto, posPai, &pai, cabecalho);
+            writePageToDisk(openFile, currentNodePos, &currentNode, header);
+            writePageToDisk(openFile, leftSiblingPos, &leftSibling, header);
+            writePageToDisk(openFile, parentPos, &parent, header);
 
-            free(irmaoEsq.chaves);
-            free(irmaoEsq.ponteiros);
-            // Retorna como resolvido e não precisa continuar procurando soluções
-            resolvido = true;
+            free(leftSibling.keys);
+            free(leftSibling.pointers);
+            resolved = true;
         }
         else
         {
-            // se não tiver, só dá free nos ponteiros
-            free(irmaoEsq.chaves);
-            free(irmaoEsq.ponteiros);
+            free(leftSibling.keys);
+            free(leftSibling.pointers);
         }
     }
-    // Segunda tentativa, com a redistribuição a direita caso tenha falhado o da
-    // esquerda.
-    if (!resolvido && posIrmaoDir != Nulo)
+
+    // Try redistribution from right sibling
+    if (!resolved && rightSiblingPos != NULL_OFFSET)
     {
-        PaginaBPlus irmaoDir = le_pagina_disco(arquivoAberto, posIrmaoDir, cabecalho);
+        BPlusPage rightSibling = readPageFromDisk(openFile, rightSiblingPos, header);
 
-        // Verifica caso o irmão a direita tenha o suficiente para redistribuir
-        if (irmaoDir.qtdChaves > minimoChaves)
+        if (rightSibling.keyCount > minKeys)
         {
-            redistribuicao(&noAtual, &irmaoDir, false, idxFilhoAtual, &pai, cabecalho);
+            redistributePages(&currentNode, &rightSibling, false, currentChildIdx, &parent, header);
 
-            // Salva todas as páginas modificadas de volta no disco
-            escreve_pagina_disco(arquivoAberto, posNoAtual, &noAtual, cabecalho);
-            escreve_pagina_disco(arquivoAberto, posIrmaoDir, &irmaoDir, cabecalho);
-            escreve_pagina_disco(arquivoAberto, posPai, &pai, cabecalho);
+            writePageToDisk(openFile, currentNodePos, &currentNode, header);
+            writePageToDisk(openFile, rightSiblingPos, &rightSibling, header);
+            writePageToDisk(openFile, parentPos, &parent, header);
 
-            free(irmaoDir.chaves);
-            free(irmaoDir.ponteiros);
-            // retorna como resolvido e não precisa continuar procurando soluções
-            resolvido = true;
+            free(rightSibling.keys);
+            free(rightSibling.pointers);
+            resolved = true;
         }
         else
         {
-            free(irmaoDir.chaves);
-            free(irmaoDir.ponteiros);
+            free(rightSibling.keys);
+            free(rightSibling.pointers);
         }
     }
 
-    // Caso todos os outros tenham falhados, realiza a fusão/concatenação:
-
-    if (!resolvido)
+    // Concatenation / merge fallback
+    if (!resolved)
     {
-        // Por escolha, pegamos preferência por fundir com o irmão esquerdo se tiver
-        if (posIrmaoEsq != Nulo)
+        if (leftSiblingPos != NULL_OFFSET)
         {
+            BPlusPage leftSibling = readPageFromDisk(openFile, leftSiblingPos, header);
 
-            PaginaBPlus irmaoEsq = le_pagina_disco(arquivoAberto, posIrmaoEsq, cabecalho);
+            void *parentKey = (char *)parent.keys + ((currentChildIdx - 1) * header->keySize);
 
-            // A chave do pai que separa o Irmão Esq do nó Atual, ele pega o indice do
-            // ponteiro da página irmão do atual.
-            void *chavePai = (char *)pai.chaves + ((idxFilhoAtual - 1) * cabecalho->tamanhoChave);
+            concatenatePages(openFile, &leftSibling, &currentNode, parentKey, header);
+            writePageToDisk(openFile, leftSiblingPos, &leftSibling, header);
 
-            // Passamos irmaoEsq como 'atual' e nó Atual como 'irmao' para que o
-            // conteúdo do irmão da esquerda seja concatenado com o nó atual
-            concatenacao(arquivoAberto, &irmaoEsq, &noAtual, chavePai, cabecalho);
-
-            // Grava o irmão esquerdo de volta no disco
-            escreve_pagina_disco(arquivoAberto, posIrmaoEsq, &irmaoEsq, cabecalho);
-
-            // Agora precisa remover a chave separadora e o ponteiro no PAI
-            // Primeiro precisa encontrar o indice da chave para remover q é o indice
-            int idxChaveRemover = idxFilhoAtual - 1;
-            // Segundo precisa encontrar o números de elementos que precisa mover após
-            // a remoção
-            int numElementosMover = pai.qtdChaves - 1 - idxChaveRemover;
-            // se for maior que 0, precisa fazer a deslocação
-            if (numElementosMover > 0)
+            int removeKeyIdx = currentChildIdx - 1;
+            int elementsToMove = parent.keyCount - 1 - removeKeyIdx;
+            if (elementsToMove > 0)
             {
-                // Começa na chave imediatamente à direita da que vai ser retirada
-                // (idxChaveRemover + 1) O local da chave que vai ser retirada
-                // (idxChaveRemover) O memmove pega as chaves que precisam remover e
-                // puxam para esquerda sobrepondo, por exemplo, o C0 foi tirado C0,C1,C2 -> C1,C2,C2
-                memmove((char *)pai.chaves + (idxChaveRemover * cabecalho->tamanhoChave),
-                        (char *)pai.chaves + ((idxChaveRemover + 1) * cabecalho->tamanhoChave),
-                        numElementosMover * cabecalho->tamanhoChave);
+                memmove((char *)parent.keys + (removeKeyIdx * header->keySize),
+                        (char *)parent.keys + ((removeKeyIdx + 1) * header->keySize),
+                        elementsToMove * header->keySize);
 
-                // Faz a mesma coisa que a anterior, porém para os ponteiros e não as chaves
-                // P0,P1,P2,P3 -> P0,P1,P3,P3
-                memmove((long *)pai.ponteiros + idxFilhoAtual,
-                        (long *)pai.ponteiros + (idxFilhoAtual + 1),
-                        numElementosMover * sizeof(long));
+                memmove((long *)parent.pointers + currentChildIdx,
+                        (long *)parent.pointers + (currentChildIdx + 1),
+                        elementsToMove * sizeof(long));
             }
 
-            // Faz a remoção de vez, aquele C3 a mais não é mais contabilizado.
-            pai.qtdChaves--;
+            parent.keyCount--;
 
-            // O nó Atual virou lixo e precisa colocar ela na lista de nós livres para
-            // ser reutilizado Usando o proximaFolha para guardar o Nó livre anterior
-            // que foi apagada ou nulo dentro desse Nó removido
-            noAtual.proximaFolha = cabecalho->proxNolivre;
-            // escreve isso no disco nessa parte do noAtual
-            escreve_pagina_disco(arquivoAberto, posNoAtual, &noAtual, cabecalho);
+            // Push freed page onto the free list
+            currentNode.nextLeaf = header->nextFreeNode;
+            writePageToDisk(openFile, currentNodePos, &currentNode, header);
+            header->nextFreeNode = currentNodePos;
 
-            // O cabeçalho agora aponta para o noAtual recém-removida como o primeiro
-            // espaço livre
-            cabecalho->proxNolivre = posNoAtual;
+            writePageToDisk(openFile, parentPos, &parent, header);
+            fseek(openFile, 0, SEEK_SET);
+            fwrite(header, sizeof(BPlusHeader), 1, openFile);
 
-            // Salva o pai alterado e o cabeçalho no disco
-            escreve_pagina_disco(arquivoAberto, posPai, &pai, cabecalho);
-            fseek(arquivoAberto, 0, SEEK_SET);
-            fwrite(cabecalho, sizeof(CabecalhoBPlus), 1, arquivoAberto);
-
-            free(irmaoEsq.chaves);
-            free(irmaoEsq.ponteiros);
+            free(leftSibling.keys);
+            free(leftSibling.pointers);
         }
-
-        // Se não tem irmão esquerdo, funde com o direito
-        else if (posIrmaoDir != Nulo)
+        else if (rightSiblingPos != NULL_OFFSET)
         {
+            BPlusPage rightSibling = readPageFromDisk(openFile, rightSiblingPos, header);
 
-            PaginaBPlus irmaoDir = le_pagina_disco(arquivoAberto, posIrmaoDir, cabecalho);
+            void *parentKey = (char *)parent.keys + (currentChildIdx * header->keySize);
 
-            // A chave do pai que separa o nó Atual do Irmão Dir fica no índice
-            // (idxFilhoAtual)
-            void *chavePai = (char *)pai.chaves + (idxFilhoAtual * cabecalho->tamanhoChave);
+            concatenatePages(openFile, &currentNode, &rightSibling, parentKey, header);
+            writePageToDisk(openFile, currentNodePos, &currentNode, header);
 
-            // Chamamos a sua função concatenacao. O nó atual concatena com o irmão
-            // direito.
-            concatenacao(arquivoAberto, &noAtual, &irmaoDir, chavePai, cabecalho);
+            int removeKeyIdx = currentChildIdx;
+            int elementsToMove = parent.keyCount - 1 - removeKeyIdx;
 
-            // Grava o nó de volta no disco
-            escreve_pagina_disco(arquivoAberto, posNoAtual, &noAtual, cabecalho);
-
-            // Mesmo processo que foi feito na parte do irmão esquerdo de remover a
-            // chave separadora e o ponteiro no PAI, porém agora para o irmão direito
-            //  Primeira diferença é que utiliza o indíce da página atual invés do
-            //  esquerdo.
-            int idxChaveRemover = idxFilhoAtual;
-
-            // Números de chaves que vai precisar mover
-            int numElementosMover = pai.qtdChaves - 1 - idxChaveRemover;
-
-            // se for maior que 0
-            if (numElementosMover > 0)
+            if (elementsToMove > 0)
             {
+                memmove((char *)parent.keys + (removeKeyIdx * header->keySize),
+                        (char *)parent.keys + ((removeKeyIdx + 1) * header->keySize),
+                        elementsToMove * header->keySize);
 
-                // Puxa as chaves do pai para a esquerda, assim como feito no caso
-                // anterior com o irmão esquerdo
-                memmove((char *)pai.chaves + (idxChaveRemover * cabecalho->tamanhoChave),
-                        (char *)pai.chaves + ((idxChaveRemover + 1) * cabecalho->tamanhoChave),
-                        numElementosMover * cabecalho->tamanhoChave);
-
-                // Puxa os ponteiros do pai para a esquerda como o caso anterior com o
-                // irmão esquerdo; A diferença é que agora o ponteiro a ser sobrescrito
-                // é o do irmaoDir e não do o do atual.
-                memmove((long *)pai.ponteiros + (idxFilhoAtual + 1),
-                        (long *)pai.ponteiros + (idxFilhoAtual + 2),
-                        numElementosMover * sizeof(long));
+                memmove((long *)parent.pointers + (currentChildIdx + 1),
+                        (long *)parent.pointers + (currentChildIdx + 2),
+                        elementsToMove * sizeof(long));
             }
-            // Termina a remoção de vez chave na parte do pai.
-            pai.qtdChaves--;
 
-            // O No atual virou lixo e precisa colocar ela na lista de nós livres para
-            // ser reutilizado
+            parent.keyCount--;
 
-            // Mesma coisa que o caso anterior anterior porém para o irmão a direita,
-            // Primeiro colocamos que a proxima folha do irmao dir vai apontar para o
-            // nolivre anterior apagado
-            irmaoDir.proximaFolha = cabecalho->proxNolivre;
+            // Push freed right sibling onto the free list
+            rightSibling.nextLeaf = header->nextFreeNode;
+            writePageToDisk(openFile, rightSiblingPos, &rightSibling, header);
+            header->nextFreeNode = rightSiblingPos;
 
-            // Escreve no disco isso.
-            escreve_pagina_disco(arquivoAberto, posIrmaoDir, &irmaoDir, cabecalho);
+            writePageToDisk(openFile, parentPos, &parent, header);
 
-            // O cabeçalho agora aponta para esse irmão morto como o primeiro espaço
-            // livre
-            cabecalho->proxNolivre = posIrmaoDir;
+            fseek(openFile, 0, SEEK_SET);
+            fwrite(header, sizeof(BPlusHeader), 1, openFile);
 
-            // Salva as alterações do pai
-            escreve_pagina_disco(arquivoAberto, posPai, &pai, cabecalho);
-
-            // Volta o ponteiro do arquivo para o Cabeçalho
-            fseek(arquivoAberto, 0, SEEK_SET);
-            // Salva o novo cabeçalho com as informações novas do cabeçalho como a
-            // mudança no proxNoLivre
-            fwrite(cabecalho, sizeof(CabecalhoBPlus), 1, arquivoAberto);
-
-            // da free nos ponteiros/vetores que não vão ser mais usados
-            free(irmaoDir.chaves);
-            free(irmaoDir.ponteiros);
+            free(rightSibling.keys);
+            free(rightSibling.pointers);
         }
-        // se o pai tiver ficado desbalanceado, faz recursão
-        if (pai.qtdChaves < minimoChavesPai)
+
+        if (parent.keyCount < minParentKeys)
         {
-            BalancearArvoreUnderflow(arquivoAberto, cabecalho, posPai, caminho, tam_caminho - 1);
+            rebalanceUnderflow(openFile, header, parentPos, path, pathLen - 1);
         }
-        // se estiver balanceado, ele coloca como resolvido.
-        resolvido = true;
+
+        resolved = true;
     }
 
-    // limpeza dos ponteiros e vetores usados finais na ram.
-    free(pai.chaves);
-    free(pai.ponteiros);
-    free(noAtual.chaves);
-    free(noAtual.ponteiros);
+    free(parent.keys);
+    free(parent.pointers);
+    free(currentNode.keys);
+    free(currentNode.pointers);
 }
 
-void imprimePagina(PaginaBPlus pagina, CabecalhoBPlus *cabecalho,
-                   void (*imprimeChave)(void *chave))
+void printPage(BPlusPage page, BPlusHeader *header, void (*printKeyFn)(void *key))
 {
     printf("[");
-    for (int i = 0; i < pagina.qtdChaves; i++)
+    for (int i = 0; i < page.keyCount; i++)
     {
-        // Aritmética correta baseada no tamanho configurado da chave
-        void *chaveAtual = (char *)pagina.chaves + (i * cabecalho->tamanhoChave);
+        void *currentKey = (char *)page.keys + (i * header->keySize);
+        printKeyFn(currentKey);
 
-        imprimeChave(chaveAtual);
-
-        if (pagina.ehfolha)
+        if (page.isLeaf)
         {
             printf("*");
         }
-        if (i < pagina.qtdChaves - 1)
+        if (i < page.keyCount - 1)
         {
             printf(", ");
         }
@@ -1248,162 +958,135 @@ void imprimePagina(PaginaBPlus pagina, CabecalhoBPlus *cabecalho,
     printf("]");
 }
 
-void imprimeBPlus(FILE *arquivo,
-                  CabecalhoBPlus *cabecalho,
-                  long posicaoPagina,
-                  const char *prefixo,
-                  bool ehUltimo,
-                  void (*imprimeChave)(void *chave))
+void printBPlus(FILE *file, BPlusHeader *header, long pagePos, const char *prefix,
+                bool isLast, void (*printNodeFn)(void *key))
 {
-    if (posicaoPagina == Nulo)
+    if (pagePos == NULL_OFFSET)
         return;
 
-    PaginaBPlus pagina = le_pagina_disco(arquivo, posicaoPagina, cabecalho);
+    BPlusPage page = readPageFromDisk(file, pagePos, header);
+    bool isRoot = (pagePos == header->rootPos);
 
-    bool ehRaiz = (posicaoPagina == cabecalho->posRaiz);
-
-    /* A raiz é impressa sem conectores */
-    if (ehRaiz)
+    if (isRoot)
     {
-        imprimePagina(pagina, cabecalho, imprimeChave);
+        printPage(page, header, printNodeFn);
         printf("\n");
     }
     else
     {
-        printf("%s", prefixo);
-        printf(ehUltimo ? "└── " : "├── ");
+        printf("%s", prefix);
+        printf(isLast ? "└── " : "├── ");
 
-        imprimePagina(pagina, cabecalho, imprimeChave);
+        printPage(page, header, printNodeFn);
         printf("\n");
     }
 
-    /* Imprime os filhos */
-    if (!pagina.ehfolha)
+    if (!page.isLeaf)
     {
-        char novoPrefixo[256];
+        char newPrefix[256];
 
-        for (int i = 0; i <= pagina.qtdChaves; i++)
+        for (int i = 0; i <= page.keyCount; i++)
         {
-            long posFilho = ((long *)pagina.ponteiros)[i];
+            long childPos = ((long *)page.pointers)[i];
 
-            if (posFilho == Nulo)
+            if (childPos == NULL_OFFSET)
                 continue;
 
-            if (ehRaiz)
+            if (isRoot)
             {
-                snprintf(novoPrefixo,
-                         sizeof(novoPrefixo),
-                         " ");
+                snprintf(newPrefix, sizeof(newPrefix), " ");
             }
             else
             {
-                snprintf(novoPrefixo,
-                         sizeof(novoPrefixo),
-                         "%s%s",
-                         prefixo,
-                         ehUltimo ? "    " : "│   ");
+                snprintf(newPrefix, sizeof(newPrefix), "%s%s", prefix,
+                         isLast ? "    " : "│   ");
             }
 
-            imprimeBPlus(
-                arquivo,
-                cabecalho,
-                posFilho,
-                novoPrefixo,
-                i == pagina.qtdChaves,
-                imprimeChave);
+            printBPlus(file, header, childPos, newPrefix, i == page.keyCount,
+                       printNodeFn);
         }
     }
 
-    free(pagina.chaves);
-    free(pagina.ponteiros);
+    free(page.keys);
+    free(page.pointers);
 }
 
-int buscarPorIntervalo(FILE *arquivo, CabecalhoBPlus *cabecalho, void *chaveA, void *chaveB,
-                       int compara(void *a, void *b), void imprime(void *a), bool ehChave,
-                       void *registroEncontrado)
+int searchRange(FILE *file, BPlusHeader *header, void *keyA, void *keyB,
+                int compare(void *a, void *b), void printFn(void *a), bool isKeyOnly,
+                void *foundRecord)
 {
-
-    if (!arquivo || !cabecalho || !chaveA || !chaveB || !compara || !imprime)
+    if (!file || !header || !keyA || !keyB || !compare || !printFn)
     {
-        erro("Parametros invalidos passados para buscarPorIntervalo");
+        errorMsg("Invalid parameters passed to searchRange");
         return -1;
     }
 
-    long caminho[50];
-    int tam_caminho = 0;
-    int qtdChavesImpressas = 0;
-    bool encontrou = false;
-    long posPag = Nulo;
+    long path[50];
+    int pathLen = 0;
+    int printedKeyCount = 0;
+    bool found = false;
+    long pagePos = NULL_OFFSET;
 
-    // utiliza a função buscarChave para encontrar a posição da pagina desejada
-    posPag = buscarChave(arquivo, &encontrou, cabecalho, chaveA, compara, caminho, &tam_caminho);
+    pagePos = searchKey(file, &found, header, keyA, compare, path, &pathLen);
 
-    // verifica se a chave foi encontrada, se não, retorna um aviso ao usuario.
-    if (posPag == Nulo)
+    if (pagePos == NULL_OFFSET)
     {
         return 0;
     }
-    char registroAux[cabecalho->tamanhoRegistro];
 
-    PaginaBPlus paginaAtual;
+    char auxRecord[header->recordSize];
+    BPlusPage currentPage;
 
-    // percorre as folhas da arvoreB+.
-    while (posPag != Nulo)
+    // Scan linked leaf pages sequentially
+    while (pagePos != NULL_OFFSET)
     {
+        currentPage = readPageFromDisk(file, pagePos, header);
 
-        // lê o disco se utilizando da função le_pagina_disco.
-        paginaAtual = le_pagina_disco(arquivo, posPag, cabecalho);
-
-        // percorre todas as chaves da folha atual
-        for (int i = 0; i < paginaAtual.qtdChaves; i++)
+        for (int i = 0; i < currentPage.keyCount; i++)
         {
+            void *currentKey = (char *)currentPage.keys + (i * header->keySize);
 
-            // calcula o endereço da chave que esta na posição i da folha
-            void *chaveAtual = (char *)paginaAtual.chaves + (i * cabecalho->tamanhoChave);
-
-            // se a chave atual extrapolou o limite, parar a leitura.
-            if (compara(chaveAtual, chaveB) > 0)
+            if (compare(currentKey, keyB) > 0)
             {
-                posPag = Nulo;
+                pagePos = NULL_OFFSET;
                 break;
             }
-            if (compara(chaveAtual, chaveA) < 0)
+            if (compare(currentKey, keyA) < 0)
             {
                 continue;
             }
 
-            // Guarda local atual do registro.
-            void *registroAtual =
-                ((char *)paginaAtual.ponteiros + (i * cabecalho->tamanhoRegistro));
+            void *currentRecord =
+                ((char *)currentPage.pointers + (i * header->recordSize));
 
-            qtdChavesImpressas++;
-            memcpy(registroAux, registroAtual, cabecalho->tamanhoRegistro);
-            // imprime os dados da chave
-            if (ehChave)
+            printedKeyCount++;
+            memcpy(auxRecord, currentRecord, header->recordSize);
+
+            if (isKeyOnly)
             {
-                imprime(chaveAtual);
+                printFn(currentKey);
             }
             else
             {
-                imprime(registroAtual);
+                printFn(currentRecord);
             }
         }
 
-        if (posPag != Nulo)
+        if (pagePos != NULL_OFFSET)
         {
-            posPag = paginaAtual.proximaFolha;
+            pagePos = currentPage.nextLeaf;
         }
-        if (paginaAtual.chaves)
-            free(paginaAtual.chaves);
-        if (paginaAtual.ponteiros)
-            free(paginaAtual.ponteiros);
+        if (currentPage.keys)
+            free(currentPage.keys);
+        if (currentPage.pointers)
+            free(currentPage.pointers);
     }
 
-    if (qtdChavesImpressas == 1)
+    if (printedKeyCount == 1)
     {
-        memcpy(registroEncontrado, registroAux, cabecalho->tamanhoRegistro);
+        memcpy(foundRecord, auxRecord, header->recordSize);
     }
     printf("\n");
 
-    return qtdChavesImpressas;
+    return printedKeyCount;
 }

@@ -24,11 +24,11 @@ A disk-backed **Human Resources Management (HRM)** system implemented from scrat
 
 ## Highlights & Engineering Features
 
-- **Generic Disk-Based B+ Tree Engine (`Bplus.h` / `Bplus.c`):** Decoupled from the HR domain via generic `void *` keys and records (`tamanhoChave`, `tamanhoRegistro`), comparator callbacks (`comparaChaves`), and printer callbacks.
-- **Direct Binary Disk Persistence (`funcionarios.rh`):** Stores tree metadata (`CabecalhoBPlus`: root offset, order `ORDEM_P = 4`, key/record sizes, next free offset) and fixed-layout pages (`PaginaBPlus`) directly on disk using random-access binary file I/O (`fseek`/`fread`/`fwrite`).
-- **Full Split & Underflow Rebalancing:** Supports leaf and internal page splits (`cisaoPagina`) on insertion, and bottom-up underflow handling (`BalancearArvoreUnderflow`) via sibling redistribution (`redistribuicaoPagina`) and page concatenation/merging (`concatenacao`) on deletion.
-- **Fast Range Queries via Linked Leaves:** Leaf pages maintain a `proximaFolha` disk offset pointer, enabling sequential interval scans (`buscarPorIntervalo`) without re-traversing upper index levels.
-- **Composite Keys & Disambiguation:** Indexes employees by `(Nome, dataNascimento)`, allowing homonyms to be disambiguated by birth date.
+- **Generic Disk-Based B+ Tree Engine (`Bplus.h` / `Bplus.c`):** Decoupled from the HR domain via generic `void *` keys and records (`keySize`, `recordSize`), comparator callbacks (`compareKeys`), and printer callbacks.
+- **Direct Binary Disk Persistence (`employees.hrm`):** Stores tree metadata (`BPlusHeader`: root offset, order `ORDER_P = 4`, key/record sizes, next free offset) and fixed-layout pages (`BPlusPage`) directly on disk using random-access binary file I/O (`fseek`/`fread`/`fwrite`).
+- **Full Split & Underflow Rebalancing:** Supports leaf and internal page splits (`splitPage`) on insertion, and bottom-up underflow handling (`rebalanceUnderflow`) via sibling redistribution (`redistributePages`) and page concatenation/merging (`concatenatePages`) on deletion.
+- **Fast Range Queries via Linked Leaves:** Leaf pages maintain a `nextLeaf` disk offset pointer, enabling sequential interval scans (`searchRange`) without re-traversing upper index levels.
+- **Composite Keys & Disambiguation:** Indexes employees by `(name, birthDate)`, allowing homonyms to be disambiguated by birth date.
 - **Interactive Tree Visualization:** Renders the live multi-level B+ Tree hierarchy in the terminal with Unicode box-drawing characters (`├──`, `│`, `└──`).
 - **Strict Memory & Warning Discipline:** Configured with `-Wall -Werror -Wextra -Wshadow` and `-fsanitize=address,undefined,leak` in the `Makefile`, alongside checked memory allocation (`mallocSafe`).
 
@@ -38,34 +38,34 @@ A disk-backed **Human Resources Management (HRM)** system implemented from scrat
 
 | Component | Description |
 | :--- | :--- |
-| **`CabecalhoBPlus`** | Persistent file header storing `posRaiz`, `ordemP` (`4`), `tamanhoChave`, `tamanhoRegistro`, and `proxNolivre`. |
-| **`PaginaBPlus`** | Disk page holding `qtdChaves`, key array (`chaves`), child/record offsets (`ponteiros`), `ehfolha` flag, and `proximaFolha` link. |
-| **`Chave`** | Composite search key consisting of employee name (`Nome`) and birth date (`dataNascimento`). |
-| **`Funcionario`** | Full employee record (`Nome`, `dataNascimento`, `filicao`, `dadosContato`, `dadosContratuais`, and 12-month `historicoPagamentos`). |
+| **`BPlusHeader`** | Persistent file header storing `rootPos`, `orderP` (`4`), `keySize`, `recordSize`, and `nextFreeNode`. |
+| **`BPlusPage`** | Disk page holding `keyCount`, key array (`keys`), child/record offsets (`pointers`), `isLeaf` flag, and `nextLeaf` link. |
+| **`Key`** | Composite search key consisting of employee `name` and `birthDate`. |
+| **`Employee`** | Full employee record (`name`, `birthDate`, `parentage`, `contactInfo`, `contractInfo`, and 12-month `paymentHistory`). |
 
 ---
 
 ## Complexity Analysis
 
-Let $N$ be the number of stored employee records, $B$ the B+ Tree order (`ORDEM_P = 4`), and $K$ the number of records returned by a range query:
+Let $N$ be the number of stored employee records, $B$ the B+ Tree order (`ORDER_P = 4`), and $K$ the number of records returned by a range query:
 
 | Operation | Disk I/O / Time Complexity | Notes |
 | :--- | :--- | :--- |
-| **Point Search** | $O(\log_B N)$ | Top-down traversal from `posRaiz` to a leaf page. |
-| **Insertion** | $O(\log_B N)$ | Leaf insertion with recursive page splits (`cisaoPagina`) up to the root. |
-| **Deletion** | $O(\log_B N)$ | Leaf removal with bottom-up redistribution or concatenation (`BalancearArvoreUnderflow`). |
-| **Range Query** | $O(\log_B N + K)$ | Single traversal to the lower bound followed by sequential `proximaFolha` leaf scans. |
+| **Point Search** | $O(\log_B N)$ | Top-down traversal from `rootPos` to a leaf page. |
+| **Insertion** | $O(\log_B N)$ | Leaf insertion with recursive page splits (`splitPage`) up to the root. |
+| **Deletion** | $O(\log_B N)$ | Leaf removal with bottom-up redistribution or concatenation (`rebalanceUnderflow`). |
+| **Range Query** | $O(\log_B N + K)$ | Single traversal to the lower bound followed by sequential `nextLeaf` leaf scans. |
 
 ---
 
 ## Project Structure
 
-- `main.c`: Interactive CLI menu, database bootstrap (`funcionarios.rh`), and operation dispatch.
-- `Bplus.h` / `Bplus.c`: Generic disk-based B+ Tree engine (`criaArvore`, `abrirArvore`, `buscarChave`, `buscarPorIntervalo`, `insereChave`, `cisaoPagina`, `removeChave`, `BalancearArvoreUnderflow`, `redistribuicaoPagina`, `concatenacao`, `imprimeBPlus`).
-- `RH.h` / `RH.c`: HR data models (`Funcionario`, `Chave`, `Data`, `Filiacao`, `DadosContato`, `DadosContratuais`), date validation (`confereData`), and CRUD/search workflows (`cadastrarFuncionario`, `buscaFuncionario`, `excluirFuncionario`, `buscaIntervaloFuncionario`, `imprimeArvoreFuncionario`).
-- `Util.h` / `Util.c`: Colored terminal messages (`erro`, `exito`) and checked memory allocation (`mallocSafe`).
-- `Makefile`: Automates compilation (`SistemaRH.exe`), leak-checked execution (`make run`), and cleanup (`make clean`).
-- `funcionarios.rh`: Pre-populated sample B+ Tree database file.
+- `main.c`: Interactive CLI menu, database bootstrap (`employees.hrm`), and operation dispatch.
+- `Bplus.h` / `Bplus.c`: Generic disk-based B+ Tree engine (`createTree`, `openTree`, `searchKey`, `searchRange`, `insertKey`, `splitPage`, `removeKey`, `rebalanceUnderflow`, `redistributePages`, `concatenatePages`, `printBPlus`).
+- `HRM.h` / `HRM.c`: HR data models (`Employee`, `Key`, `Date`, `Parentage`, `ContactInfo`, `ContractInfo`), date validation (`validateDate`), and CRUD/search workflows (`registerEmployee`, `searchEmployee`, `deleteEmployee`, `searchEmployeeRange`, `printEmployeeTree`).
+- `Util.h` / `Util.c`: Colored terminal messages (`errorMsg`, `successMsg`) and checked memory allocation (`mallocSafe`).
+- `Makefile`: Automates compilation (`HRMSystem.exe`), leak-checked execution (`make run`), and cleanup (`make clean`).
+- `employees.hrm`: Pre-populated sample B+ Tree database file.
 - `input.txt`: Batch input script for automated employee insertion testing.
 - `demo.gif`: Terminal recording demonstrating employee search and B+ Tree index visualization.
 
@@ -80,7 +80,7 @@ Let $N$ be the number of stored employee records, $B$ the B+ Tree order (`ORDEM_
 
 ### Commands
 
-Compile the project (generates `SistemaRH.exe`):
+Compile the project (generates `HRMSystem.exe`):
 ```bash
 make
 ```
@@ -97,12 +97,12 @@ make run
 
 Or run directly after compiling:
 ```bash
-./SistemaRH.exe
+./HRMSystem.exe
 ```
 
 To populate/test using the batch input file:
 ```bash
-./SistemaRH.exe < input.txt
+./HRMSystem.exe < input.txt
 ```
 
 Clean object files (`.o`) and the executable:
@@ -114,20 +114,20 @@ make clean
 
 ## How to Use
 
-When starting `./SistemaRH.exe`, it opens `funcionarios.rh` (or creates a new B+ Tree file if none exists) and displays the interactive menu:
+When starting `./HRMSystem.exe`, it opens `employees.hrm` (or creates a new B+ Tree file if none exists) and displays the interactive menu:
 
 ```text
 	===== MENU =====
-1. Inserir Funcionário
-2. Buscar Funcionário
-3. Excluir Funcionário
-4. Listagem por Intervalo
-5. Exibir Estrutura do Índice
-6. Sair
+1. Insert Employee
+2. Search Employee
+3. Delete Employee
+4. Range Listing
+5. Display Index Structure
+6. Exit
 >>
 ```
 
-1. **Insert Employee (`1`):** Prompts for personal, parental, contact, contractual, and 12-month payment history fields, then inserts the record into the B+ Tree.
+1. **Insert Employee (`1`):** Prompts for personal, parental, contact, and contractual fields, then inserts the record into the B+ Tree (or updates an existing employee, including 12-month payment history).
 2. **Search Employee (`2`):** Searches by full name and displays the full employee record (prompting for birth date `dd/mm/yyyy` if multiple homonyms exist).
 3. **Delete Employee (`3`):** Removes an employee by name (and birth date when needed) and rebalances the B+ Tree on underflow.
 4. **Range Listing (`4`):** Prompts for start and end names and prints all employees within the inclusive alphabetical interval via leaf-page scanning.
